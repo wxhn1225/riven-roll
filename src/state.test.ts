@@ -6,7 +6,6 @@ import {
   afterKeep,
   afterMissed,
   asDisplayedMaxTarget,
-  barRange,
   cardProblem,
   compareCount,
   compareIds,
@@ -41,19 +40,8 @@ afterEach(() => {
 
 const L31 = { pos: 3, neg: 1 } as const;
 
-it("turns a roll bar into the value range shown in game", () => {
-  expect(barRange("Pistol", "WeaponFireIterationsMod", L31, 1.07)).toEqual({ w: "1.07–1.10", shown: "+144.1% ~ +148.1%" });
-  expect(barRange("Pistol", "WeaponFireIterationsMod", L31, 0.9)).toEqual({ w: "0.90–1.10", shown: "+121.2% ~ +148.1%" });
-  expect(barRange("Pistol", "WeaponFireIterationsMod", L31, 1.2)).toBeNull();
-});
-
 it("turns a shown value back into the roll it needs", () => {
   expect(valueToW("Pistol", "WeaponFireIterationsMod", L31, 140)).toBeCloseTo(1.0393, 3);
-});
-
-it("keeps a third decimal for bars converted from a value", () => {
-  const w = valueToW("Pistol", "WeaponFireIterationsMod", L31, 140);
-  expect(barRange("Pistol", "WeaponFireIterationsMod", L31, w)).toEqual({ w: "1.039–1.10", shown: "+140% ~ +148.1%" });
 });
 
 it("starts new sessions and demos with the fewest-cycles objective", () => {

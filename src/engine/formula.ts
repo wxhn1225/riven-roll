@@ -19,13 +19,6 @@ export const LAYOUTS: Layout[] = [
 
 export const layoutKey = (l: Layout) => `${l.pos}${l.neg}`;
 
-/** Signed layout multiplier L: positive for buffs, negative for curses. */
-export function layoutMultiplier(layout: Layout, curse: boolean): number {
-  const { numBuffsAtten, numBuffsCurseAtten, curseAtten, specificFit } = GAME.layout;
-  if (curse) return -numBuffsCurseAtten[layout.pos] * specificFit;
-  return numBuffsAtten[layout.pos] * specificFit * (layout.neg ? curseAtten : 1);
-}
-
 /** Disposition (倾向): every weapon has had 1.2 since 22 October 2026, the game data's value. */
 export const DEFAULT_DISPOSITION = GAME.layout.disposition;
 /** the span dispositions had before they were made the same for every weapon */
@@ -152,21 +145,10 @@ export function qualityFromDisplay(stat: StatDef, layout: Layout, curse: boolean
   }
   // Invert the actual monotone f32/display pipeline. A real-number half-step
   // interval can exclude a valid endpoint or misclassify a rounding boundary.
-  const boundary = (strict: boolean) => {
-    const reached = (w: number) => (strict ? at(w) > target : at(w) >= target);
-    if (reached(W_MIN)) return W_MIN;
-    if (!reached(W_MAX)) return W_MAX;
-    let lo = W_MIN;
-    let hi = W_MAX;
-    for (let i = 0; i < 48; i++) {
-      const mid = (lo + hi) / 2;
-      if (reached(mid)) hi = mid;
-      else lo = mid;
-    }
-    return hi;
-  };
-  const lo = boundary(false);
-  const hi = boundary(true);
+  const lo = lowestRoll((w) => at(w) >= target);
+  // a value the highest roll shows: its range ends there
+  const above = lowestRoll((w) => at(w) > target);
+  const hi = Math.min(W_MAX, above);
   const w = (lo + hi) / 2;
   return { w, lo, hi, valid: at(w) === target };
 }
@@ -182,14 +164,21 @@ export function minimumQualityForDisplay(stat: StatDef, layout: Layout, curse: b
   if (!Number.isFinite(unit) || unit === 0) return Number.POSITIVE_INFINITY;
   const direction = Math.sign(displaySign(stat) * unit);
   const target = direction * shown;
-  const reaches = (w: number) => direction * displayNumber(stat, rawValue(stat, layout, curse, w, rank)) >= target;
-  if (reaches(W_MIN)) return W_MIN;
-  if (!reaches(W_MAX)) return Number.POSITIVE_INFINITY;
+  return lowestRoll((w) => direction * displayNumber(stat, rawValue(stat, layout, curse, w, rank)) >= target);
+}
+
+/**
+ * The lowest roll for which `reached` holds, to 48 halvings of the roll range (`reached` must not turn false again as
+ * the roll grows). Infinity when even the highest roll does not reach it.
+ */
+function lowestRoll(reached: (w: number) => boolean): number {
+  if (reached(W_MIN)) return W_MIN;
+  if (!reached(W_MAX)) return Number.POSITIVE_INFINITY;
   let lo = W_MIN;
   let hi = W_MAX;
   for (let i = 0; i < 48; i++) {
     const mid = (lo + hi) / 2;
-    if (reaches(mid)) hi = mid;
+    if (reached(mid)) hi = mid;
     else lo = mid;
   }
   return hi;

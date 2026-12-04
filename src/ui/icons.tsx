@@ -21,8 +21,6 @@ const DAMAGE: Record<string, string> = {
   WeaponViralDamageMod: "viral",
 };
 
-export const hasStatIcon = (tag: string) => tag in DAMAGE;
-
 /** The game's damage-type symbol in front of elemental and physical stats; nothing for other stats. */
 export function StatIcon({ tag }: { tag: string }) {
   const f = DAMAGE[tag];

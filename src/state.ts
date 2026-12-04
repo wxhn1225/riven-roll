@@ -571,18 +571,6 @@ export function shownAt(cls: RivenClass, tag: string, layout: Layout, w: number)
   return formatDisplay(stat, displayNumber(stat, rawValue(stat, layout, false, w)));
 }
 
-/**
- * Roll range and shown-value range a wanted stat must land in, for one layout: "1.07–1.10" and
- * "+144.1% ~ +148.1%". `wLo` above 1.1 means the bar cannot be reached; null is returned then.
- */
-export function barRange(cls: RivenClass, tag: string, layout: Layout, wLo: number): { w: string; shown: string } | null {
-  if (wLo > 1.1 + 1e-9) return null;
-  const lo = Math.max(0.9, wLo);
-  // tier bars are round (1.07); bars converted from a shown value keep a third decimal (1.039)
-  const loText = Math.abs(lo * 100 - Math.round(lo * 100)) < 1e-6 ? lo.toFixed(2) : lo.toFixed(3);
-  return { w: `${loText}–1.10`, shown: `${shownAt(cls, tag, layout, lo)} ~ ${shownAt(cls, tag, layout, 1.1)}` };
-}
-
 /** Every wanted stat group across all alternative targets. */
 export const allGroups = (t: TargetDraft) => t.sets.flat();
 
@@ -648,9 +636,3 @@ export function remapTag(cls: RivenClass, tag: string): string | null {
   const hit = own.find((s) => s.name.en === any.name.en || s.name.zh === any.name.zh);
   return hit?.tag ?? null;
 }
-
-export function weaponName(weaponId: string | null, lang: Lang) {
-  return weaponId ? (weaponById(weaponId)?.name[lang] ?? "") : "";
-}
-
-export const dataVersion = (lang: Lang) => (lang === "cn" ? GAME.version.cn : GAME.version.intl);
