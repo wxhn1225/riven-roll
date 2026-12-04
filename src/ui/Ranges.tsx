@@ -74,6 +74,16 @@ function RowHead(props: { s: Strings; def: StatDef; check: Check | null; setChec
   );
 }
 
+/** The table in its own scrolling frame, named for keyboard and screen-reader users. */
+function TableFrame({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls sideways has to be reachable from the keyboard
+    <section className="table-wrap" aria-label={label} tabIndex={0}>
+      {children}
+    </section>
+  );
+}
+
 type View = "class" | "layout";
 
 /** Every stat's possible values: one weapon class across layouts, or one layout across weapon classes. */
@@ -146,7 +156,7 @@ function ByClass(props: {
         {weapon && weapon.cls === cls && <Switch checked={onlyWeapon} onChange={setOnlyWeapon} label={weapon.name[lang]} />}
         <span className="muted small ranges-hint">{s.ranges.checkHint}</span>
       </div>
-      <div className="table-wrap">
+      <TableFrame label={`${s.ranges.title} · ${GAME.classes[cls].name[lang]}`}>
         <table className="range-table">
           <thead>
             <tr>
@@ -169,7 +179,9 @@ function ByClass(props: {
             return (
               <tbody key={c}>
                 <tr className="cat">
-                  <th colSpan={cols}>{s.category[c]}</th>
+                  <th colSpan={cols}>
+                    <span>{s.category[c]}</span>
+                  </th>
                 </tr>
                 {rows.map((d) => {
                   const canPos = d.buff && (!pool || pool.pos.includes(d.tag) || pool.spliced.includes(d.tag));
@@ -198,7 +210,7 @@ function ByClass(props: {
             );
           })}
         </table>
-      </div>
+      </TableFrame>
     </>
   );
 }
@@ -258,7 +270,7 @@ function ByLayout(props: {
         )}
         <span className="muted small ranges-hint">{s.ranges.checkHint}</span>
       </div>
-      <div className="table-wrap">
+      <TableFrame label={`${s.ranges.title} · ${neg ? "−" : ""}${l.pos}+${l.neg}`}>
         <table className="range-table">
           <thead>
             <tr>
@@ -279,7 +291,9 @@ function ByLayout(props: {
             return (
               <tbody key={cat}>
                 <tr className="cat">
-                  <th colSpan={cols}>{s.category[cat]}</th>
+                  <th colSpan={cols}>
+                    <span>{s.category[cat]}</span>
+                  </th>
                 </tr>
                 {inCat.map((r) => {
                   const head = r.byClass.get(r.first) as StatDef;
@@ -307,7 +321,7 @@ function ByLayout(props: {
             );
           })}
         </table>
-      </div>
+      </TableFrame>
     </>
   );
 }

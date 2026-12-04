@@ -23,6 +23,7 @@
   --icon-rim: none;
   --raised: var(--sheet);
   --raised-shadow: 0 1px 2px rgba(28, 26, 22, 0.15);
+  --edge: rgba(28, 26, 22, 0.14);
   --switch-off: var(--rule);
   --knob: var(--sheet);
   --serif: "Noto Serif SC", "Songti SC", "STSong", serif;
@@ -58,6 +59,7 @@
     --icon-rim: drop-shadow(0 0 1px rgba(255, 240, 220, 0.75)) drop-shadow(0 0 2px rgba(255, 240, 220, 0.3));
     --raised: #575041;
     --raised-shadow: 0 1px 3px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 240, 220, 0.06);
+    --edge: rgba(0, 0, 0, 0.5);
     --switch-off: #4f483b;
     --knob: #e4dccb;
     --shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
@@ -82,6 +84,7 @@
   --icon-rim: drop-shadow(0 0 1px rgba(255, 240, 220, 0.75)) drop-shadow(0 0 2px rgba(255, 240, 220, 0.3));
   --raised: #575041;
   --raised-shadow: 0 1px 3px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 240, 220, 0.06);
+  --edge: rgba(0, 0, 0, 0.5);
   --switch-off: #4f483b;
   --knob: #e4dccb;
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
@@ -116,6 +119,51 @@ button:disabled {
 :focus-visible {
   outline: 2px solid var(--seal);
   outline-offset: 2px;
+}
+/* scroll areas inside the page: a thin thumb in the meta-text colour (3:1 or more on the sheet), on no track */
+.pop-panel,
+.weapon-list,
+.table-wrap {
+  --thumb: var(--ink-3);
+  scrollbar-width: thin;
+  scrollbar-color: var(--thumb) transparent;
+}
+@media (prefers-contrast: more) {
+  .pop-panel,
+  .weapon-list,
+  .table-wrap {
+    --thumb: var(--ink);
+    scrollbar-width: auto;
+  }
+}
+/* browsers without the standard properties draw the same bar */
+@supports not (scrollbar-color: auto) {
+  .pop-panel,
+  .weapon-list,
+  .table-wrap {
+    scrollbar-width: auto;
+  }
+  .pop-panel::-webkit-scrollbar,
+  .weapon-list::-webkit-scrollbar,
+  .table-wrap::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .pop-panel::-webkit-scrollbar-thumb,
+  .weapon-list::-webkit-scrollbar-thumb,
+  .table-wrap::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 5px;
+    background: var(--thumb) padding-box;
+  }
+  .pop-panel::-webkit-scrollbar-track,
+  .weapon-list::-webkit-scrollbar-track,
+  .table-wrap::-webkit-scrollbar-track,
+  .pop-panel::-webkit-scrollbar-corner,
+  .weapon-list::-webkit-scrollbar-corner,
+  .table-wrap::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 }
 a {
   color: inherit;
@@ -1630,8 +1678,27 @@ dialog.lightbox img {
 }
 
 /* ---------- ranges page ---------- */
+/* the page fits the window: the switches stay put and the table scrolls in its frame, under its header row and beside its stat column */
+.app:has(> .ranges) {
+  display: flex;
+  flex-direction: column;
+  height: 100svh;
+  min-height: 520px;
+  padding-bottom: 12px;
+}
+.app:has(> .ranges) .site-foot {
+  margin-top: 12px;
+  padding-top: 10px;
+}
 .ranges {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
   margin-top: 28px;
+}
+.ranges > .muted {
+  margin-bottom: 0;
 }
 .ranges-h {
   display: flex;
@@ -1676,9 +1743,6 @@ dialog.lightbox img {
   font-size: 15px;
   color: var(--ink);
 }
-.range-table tr.checking {
-  background: var(--seal-soft);
-}
 .cell-range {
   display: block;
 }
@@ -1692,21 +1756,20 @@ dialog.lightbox img {
   font-weight: 400;
   color: var(--ink-3);
 }
-.range-table th.mine {
-  color: var(--seal);
-}
-.range-table td.mine {
-  background: var(--seal-soft);
-}
 .table-wrap {
-  overflow-x: auto;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  /* a row reached from the keyboard stops below the header row */
+  scroll-padding-top: 44px;
   border: 1px solid var(--rule);
   border-radius: 10px;
   background: var(--sheet);
 }
+/* separate borders travel with the sticky cells; collapsed ones stay behind */
 .range-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 13.5px;
 }
 .range-table th,
@@ -1719,16 +1782,72 @@ dialog.lightbox img {
 .range-table thead th {
   position: sticky;
   top: 0;
+  z-index: 2;
   background: var(--sheet);
   font-weight: 600;
   color: var(--ink-3);
   border-bottom-color: var(--ink);
 }
-.range-table .r {
-  text-align: right;
+.range-table thead th:first-child,
+.range-table th[scope="row"] {
+  position: sticky;
+  left: 0;
 }
-.range-table .neg {
-  color: var(--seal);
+.range-table thead th:first-child {
+  z-index: 3;
+}
+.range-table th[scope="row"] {
+  z-index: 1;
+  background-color: var(--sheet);
+  font-weight: 500;
+}
+/* scroll hints: the header row casts a shade once rows pass under it, the stat column once columns pass under it */
+.range-table thead th::after,
+.range-table thead th:first-child::before,
+.range-table th[scope="row"]::after {
+  content: "";
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.range-table thead th::after {
+  top: calc(100% + 1px);
+  left: 0;
+  right: 0;
+  height: 8px;
+  background: linear-gradient(var(--edge), transparent);
+}
+.range-table thead th:first-child::before,
+.range-table th[scope="row"]::after {
+  top: 0;
+  bottom: -1px;
+  left: 100%;
+  width: 8px;
+  background: linear-gradient(to right, var(--edge), transparent);
+}
+@supports (animation-timeline: scroll()) {
+  .range-table thead th::after {
+    animation: shade linear both;
+    animation-timeline: scroll(nearest block);
+    animation-range: 0 16px;
+  }
+  .range-table thead th:first-child::before,
+  .range-table th[scope="row"]::after {
+    animation: shade linear both;
+    animation-timeline: scroll(nearest inline);
+    animation-range: 0 16px;
+  }
+}
+@supports not (animation-timeline: scroll()) {
+  .range-table thead th:first-child,
+  .range-table th[scope="row"] {
+    box-shadow: 1px 0 0 var(--rule);
+  }
+}
+@keyframes shade {
+  to {
+    opacity: 1;
+  }
 }
 .range-table tr.cat th {
   padding-top: 18px;
@@ -1736,20 +1855,43 @@ dialog.lightbox img {
   color: var(--ink-2);
   background: var(--paper);
 }
-.range-table tbody tr:not(.cat):hover {
-  background: var(--paper);
+.range-table tr.cat th > span {
+  display: inline-block;
+  position: sticky;
+  left: 12px;
 }
-.range-table tr.off {
+.range-table .r {
+  text-align: right;
+}
+.range-table .neg {
+  color: var(--seal);
+}
+.range-table tbody tr:not(.cat):hover,
+.range-table tbody tr:hover > th[scope="row"] {
+  background-color: var(--paper);
+}
+.range-table tr.checking {
+  background: var(--seal-soft);
+}
+.range-table tr.checking > th[scope="row"] {
+  background-image: linear-gradient(var(--seal-soft), var(--seal-soft));
+}
+/* faded by content, so the sticky stat cell keeps a solid background */
+.range-table tr.off > td,
+.range-table tr.off > th > * {
   opacity: 0.4;
-}
-.range-table th[scope="row"] {
-  font-weight: 500;
 }
 .range-table th small {
   display: block;
   font-weight: 400;
   font-size: 11.5px;
   color: var(--ink-3);
+}
+.range-table th.mine {
+  color: var(--seal);
+}
+.range-table td.mine {
+  background: var(--seal-soft);
 }
 
 /* ---------- overlays ---------- */
@@ -1922,6 +2064,14 @@ dialog.lightbox img {
   }
   .compare-cards {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .ranges {
+    margin-top: 16px;
+  }
+  .range-table thead th:first-child,
+  .range-table th[scope="row"] {
+    min-width: 8.5em;
+    white-space: normal;
   }
   .trait {
     grid-template-columns: 14px 84px minmax(0, 1fr) 46px 28px;
