@@ -91,24 +91,49 @@ const JUNK = -1;
 /** Spliced traits the target does not want are all alike: only a card brings one (the plan never splices them). */
 const OTHER_SPLICED = "*:0";
 
-interface State {
-  id: number;
-  key: string;
-  pos: number; // layout positives
-  neg: number; // layout negatives
+/** A spliced trait as a state holds it (see State.spl), read once. */
+interface Spl {
+  index: number;
+  /** "" or `${tag}:${level}`, with a leading "!" when the plan spliced it */
+  text: string;
+  /** "" for none, "*" for one the target does not want */
+  tag: string;
+  level: number;
+  planned: boolean;
+}
+
+class State {
+  /** 1 a goal, 0 not, -1 not checked yet */
+  goal = -1;
+  constructor(
+    readonly id: number,
+    readonly pos: number, // layout positives
+    readonly neg: number, // layout negatives
+    readonly splice: Spl,
+    readonly types: number[], // non-spliced positive trait types, sorted
+    readonly negRole: number, // -1 none
+    readonly negB: number, // bucket of the negative's roll in its role's nth
+  ) {}
+
   /**
    * "" or `${tag}:${level}`, level = how many of its group's thresholds the roll meets; a leading "!" marks a
    * trait the plan spliced itself, whose lock is never removed (a splicer is not spent twice)
    */
-  spl: string;
-  types: number[]; // non-spliced positive trait types, sorted
-  negRole: number; // -1 none
-  negB: number; // bucket of the negative's roll in its role's nth
+  get spl() {
+    return this.splice.text;
+  }
+
+  /** The state's name, the same in every solver of one pool and target. */
+  get key() {
+    return `${this.pos}${this.neg}|${this.spl}|${this.types.join(",")}|${this.negRole}:${this.negB}`;
+  }
 }
 
 interface Dist {
-  key: string;
+  id: number;
   to: Map<number, number>; // state id -> probability
+  /** the cycle drawing from it, with the spliced trait kept and with it dropped */
+  cycle?: [Action | undefined, Action | undefined];
 }
 
 /** A cycle distribution's results (p > 0) sorted by value: what a cycle keeps, the results below a value, is a prefix. */
@@ -205,9 +230,15 @@ export class Solver {
   private roleOfStat = new Map<string, number>();
   private negStats: string[];
   private states: State[] = [];
+  /** states by layout and spliced trait (layout index + 4 × spliced-trait index), then by traits and negative */
+  private byCode: Map<number, State>[] = [];
+  /** states with too many traits to name by a number */
   private byKey = new Map<string, State>();
-  private dists = new Map<string, Dist>();
-  private cycles = new Map<string, Action>();
+  private spls: Spl[] = [];
+  private splIndex = new Map<string, number>();
+  /** cycle distributions by spliced-trait index, then by lock and layout */
+  private dists: Map<number, Dist>[] = [];
+  private distCount = 0;
   private actions: Action[][] = [];
   value: Float64Array = new Float64Array(0);
   private best: Int32Array = new Int32Array(0);
@@ -216,15 +247,25 @@ export class Solver {
   private sets: number[][];
   // pure functions of the target, called inside the hottest loops
   private thCache = new Map<string, number[]>();
+  private splThCache = new Map<string, number[]>();
   private typeCache = new Map<number, number>();
-  private goalCache = new Map<number, boolean>();
+  private countsCache = new Map<string, boolean>();
+  private drawCache = new Map<string, [number[], number][]>();
+  private bucketCache = new Map<number, [number[], number][]>();
+  private spliceCache = new Map<string, Dist>();
   private typeStride = 1;
+  /** radices of a state's number: trait types (JUNK included, 0 for none), negative roles, negative buckets */
+  private typeBase = 2;
+  private negRoles = 2;
+  private negBuckets = 1;
   // results worth keeping depend only on the distribution, the price and the value to beat: states that share them
   // share one entry (cleared with every solve, since the values change)
   private keepCache = new Map<string, KeepResult>();
   private kuvaPolicy: Float64Array | null = null;
   // the policy's steps and their sorted distributions, shared by every price evaluation of one solve
-  private steps: { list: PolicyStep[]; sorted: Map<Dist, SortedDist> } | null = null;
+  private steps: { list: PolicyStep[]; sorted: Map<Dist, SortedDist>; rank: Float64Array } | null = null;
+  /** states in the order the sweeps settled them: layer by layer, each in order of value */
+  private settled: number[] = [];
   private work = 0;
 
   constructor(
@@ -238,6 +279,24 @@ export class Solver {
     this.sets = target.sets?.length ? target.sets : [target.groups.map((_, i) => i)];
     this.buildRoles();
     this.typeStride = 1 + Math.max(0, ...this.roles.map((r) => r.th.length));
+    this.typeBase = this.roles.length * this.typeStride + 2;
+    this.negRoles = this.roles.length + 2;
+    this.negBuckets = 1 + Math.max(0, ...this.roles.map((r) => r.nth.length));
+    this.splOf("");
+  }
+
+  /** The index of a spliced trait as states hold it ("" is 0). */
+  private splOf(text: string): number {
+    let i = this.splIndex.get(text);
+    if (i == null) {
+      i = this.spls.length;
+      const [tag, level] = text.replace(/^!/, "").split(":");
+      this.spls.push({ index: i, text, tag, level: Number(level), planned: text.startsWith("!") });
+      this.splIndex.set(text, i);
+      this.byCode.push(new Map(), new Map(), new Map(), new Map());
+      this.dists.push(new Map());
+    }
+    return i;
   }
 
   private typeCode(role: number, bucket: number) {
@@ -330,12 +389,11 @@ export class Solver {
 
   /** Roll thresholds that matter for a spliced stat over every group it can fill, ascending. */
   private splTh(tag: string): number[] {
-    const key = `s|${tag}`;
-    let th = this.thCache.get(key);
+    let th = this.splThCache.get(tag);
     if (!th) {
       const gs = this.splicedGroups.get(tag) ?? [];
       th = [...new Set(gs.flatMap((g) => this.tagTh(g, tag)))].sort((a, b) => a - b);
-      this.thCache.set(key, th);
+      this.splThCache.set(tag, th);
     }
     return th;
   }
@@ -407,15 +465,28 @@ export class Solver {
     return this.work;
   }
 
-  private intern(pos: number, neg: number, spl: string, types: number[], negRole: number, negB: number): State {
-    const sorted = [...types].sort((a, b) => a - b);
-    const key = `${pos}${neg}|${spl}|${sorted.join(",")}|${negRole}:${negB}`;
-    let s = this.byKey.get(key);
+  /**
+   * The state with these traits (`types` in any order; it is not kept). States are found by a number made of their
+   * traits and negative, in a table per layout and spliced trait.
+   */
+  private intern(pos: number, neg: number, spl: number, types: number[], negRole: number, negB: number): State {
+    const sorted = types.length < 2 ? types.slice() : types.length === 2 ? (types[0] <= types[1] ? [types[0], types[1]] : [types[1], types[0]]) : [...types].sort((a, b) => a - b);
+    const table = this.byCode[(pos - 2) * 2 + neg + 4 * spl];
+    // trait types count from 1 (0 is no trait), so lists of any length up to three have their own numbers
+    let code = -1;
+    if (sorted.length <= 3) {
+      code = 0;
+      for (const t of sorted) code = code * this.typeBase + t + 2;
+      code = (code * this.negRoles + negRole + 2) * this.negBuckets + negB;
+      if (!Number.isSafeInteger(code)) code = -1;
+    }
+    let s = code >= 0 ? table.get(code) : this.byKey.get(`${pos}${neg}|${spl}|${sorted.join(",")}|${negRole}:${negB}`);
     if (!s) {
       this.charge(1);
-      s = { id: this.states.length, key, pos, neg, spl, types: sorted, negRole, negB };
+      s = new State(this.states.length, pos, neg, this.spls[spl], sorted, negRole, negB);
       this.states.push(s);
-      this.byKey.set(key, s);
+      if (code >= 0) table.set(code, s);
+      else this.byKey.set(`${pos}${neg}|${spl}|${sorted.join(",")}|${negRole}:${negB}`, s);
     }
     return s;
   }
@@ -437,24 +508,23 @@ export class Solver {
     const negRole = card.neg ? (this.roleOfStat.get(card.neg.tag) ?? -2) : -1;
     const w = card.neg?.w ?? W_MIN;
     const negB = negRole >= 0 ? this.roles[negRole].nth.filter((t) => w >= t).length : 0;
-    return this.intern(card.layout.pos, card.layout.neg, spl, types, negRole, negB);
+    return this.intern(card.layout.pos, card.layout.neg, this.splOf(spl), types, negRole, negB);
   }
 
   isGoal(s: State): boolean {
-    let goal = this.goalCache.get(s.id);
-    if (goal == null) {
-      goal =
+    if (s.goal < 0)
+      s.goal =
         this.target.layouts.some((l) => l.pos === s.pos && l.neg === s.neg) &&
         (s.neg === 0 || (s.negRole >= 0 && this.roles[s.negRole].allowed)) &&
-        this.sets.some((set) => this.meetsSet(s, set));
-      this.goalCache.set(s.id, goal);
-    }
-    return goal;
+        this.sets.some((set) => this.meetsSet(s, set))
+          ? 1
+          : 0;
+    return s.goal === 1;
   }
 
   /** Match each group to a distinct trait; overlapping alternatives cannot reuse one slot. */
   private meetsSet(s: State, set: number[]): boolean {
-    const [splTag, splLevel] = s.spl.replace(/^!/, "").split(":");
+    const { tag: splTag, level: splLevel } = s.splice;
     const { atLeast } = this.target;
     const lk = `${s.pos}${s.neg}`;
     const matches = set.map((gi) => {
@@ -485,59 +555,67 @@ export class Solver {
 
   // ---------- transitions ----------
 
-  /** Enumerate drawing k distinct stats from role counts: yields [count per role, probability]. */
-  private *draws(counts: number[], k: number): Generator<[number[], number]> {
+  /** Every way of drawing k distinct stats from role counts: [count per role, probability]. */
+  private draws(counts: number[], k: number): [number[], number][] {
+    const key = `${counts.join(",")}|${k}`;
+    const known = this.drawCache.get(key);
+    if (known) return known;
+    const out: [number[], number][] = [];
     const total = counts.reduce((a, b) => a + b, 0);
-    if (k === 0) {
-      yield [counts.map(() => 0), 1];
-      return;
+    if (k === 0) out.push([counts.map(() => 0), 1]);
+    else if (total >= k) {
+      const denom = choose(total, k);
+      const pick = new Array(counts.length).fill(0);
+      const rec = (i: number, left: number, w: number) => {
+        if (i === counts.length) {
+          if (left === 0) out.push([[...pick], w / denom]);
+          return;
+        }
+        for (let c = 0; c <= Math.min(left, counts[i]); c++) {
+          pick[i] = c;
+          rec(i + 1, left - c, w * choose(counts[i], c));
+        }
+        pick[i] = 0;
+      };
+      rec(0, k, 1);
     }
-    if (total < k) return;
-    const denom = choose(total, k);
-    const pick = new Array(counts.length).fill(0);
-    function* rec(i: number, left: number, w: number): Generator<[number[], number]> {
-      if (i === counts.length) {
-        if (left === 0) yield [[...pick], w / denom];
-        return;
-      }
-      for (let c = 0; c <= Math.min(left, counts[i]); c++) {
-        pick[i] = c;
-        yield* rec(i + 1, left - c, w * choose(counts[i], c));
-      }
-      pick[i] = 0;
-    }
-    yield* rec(0, k, 1);
+    this.drawCache.set(key, out);
+    return out;
   }
 
-  /** Bucket multisets for c draws of one role: yields [types, prob]. */
-  private *bucketDraws(roleId: number, c: number): Generator<[number[], number]> {
+  /** Bucket multisets for c draws of one role: [types, prob]. */
+  private bucketDraws(roleId: number, c: number): [number[], number][] {
+    const key = roleId * 16 + c;
+    const known = this.bucketCache.get(key);
+    if (known) return known;
+    const out: [number[], number][] = [];
     const r = this.roles[roleId];
-    if (!this.relevant(r)) {
-      yield [new Array(c).fill(this.typeCode(roleId, 0)), 1];
-      return;
-    }
-    const probs = this.bucketProbs(r);
-    const n = probs.length;
-    const pick = new Array(n).fill(0);
-    const self = this;
-    function* rec(i: number, left: number): Generator<[number[], number]> {
-      if (i === n - 1) {
-        pick[i] = left;
-        let p = factorial(c);
-        const types: number[] = [];
-        for (let b = 0; b < n; b++) {
-          p *= probs[b] ** pick[b] / factorial(pick[b]);
-          for (let j = 0; j < pick[b]; j++) types.push(self.typeFor(roleId, b));
+    if (!this.relevant(r)) out.push([new Array(c).fill(this.typeCode(roleId, 0)), 1]);
+    else {
+      const probs = this.bucketProbs(r);
+      const n = probs.length;
+      const pick = new Array(n).fill(0);
+      const rec = (i: number, left: number) => {
+        if (i === n - 1) {
+          pick[i] = left;
+          let p = factorial(c);
+          const types: number[] = [];
+          for (let b = 0; b < n; b++) {
+            p *= probs[b] ** pick[b] / factorial(pick[b]);
+            for (let j = 0; j < pick[b]; j++) types.push(this.typeFor(roleId, b));
+          }
+          if (p > 0) out.push([types, p]);
+          return;
         }
-        if (p > 0) yield [types, p];
-        return;
-      }
-      for (let x = 0; x <= left; x++) {
-        pick[i] = x;
-        yield* rec(i + 1, left - x);
-      }
+        for (let x = 0; x <= left; x++) {
+          pick[i] = x;
+          rec(i + 1, left - x);
+        }
+      };
+      rec(0, c);
     }
-    yield* rec(0, c);
+    this.bucketCache.set(key, out);
+    return out;
   }
 
   /** How many stats of each role a new cycle can draw (stats kept from an old roll are not drawn). */
@@ -561,10 +639,14 @@ export class Solver {
 
   private cycleDist(s: State, lock: "none" | "neg" | number, drop = false): Dist {
     // without its lock the spliced trait is cycled like any other trait: the result has none
-    const spl = drop ? "" : s.spl;
+    const splIndex = drop ? 0 : s.splice.index;
+    const spl = this.spls[splIndex].text;
     const fixed = lock !== "none" || spl !== "";
-    const key = `c|${fixed ? `${s.pos}${s.neg}` : "*"}|${spl}|${lock === "neg" ? `n${s.negRole}:${s.negB}` : lock}`;
-    const hit = this.dists.get(key);
+    // one number per lock (none, the negative as it is, a trait type) and layout (each, or any for a free cycle)
+    const lockCode = lock === "none" ? 0 : lock === "neg" ? 1 + (s.negRole + 2) * this.negBuckets + s.negB : 1 + this.negRoles * this.negBuckets + lock;
+    const key = lockCode * 5 + (fixed ? (s.pos - 2) * 2 + s.neg : 4);
+    const table = this.dists[splIndex];
+    const hit = table.get(key);
     if (hit) return hit;
     const to = new Map<number, number>();
     const layouts = fixed ? [{ pos: s.pos as 2 | 3, neg: s.neg as 0 | 1 }] : LAYOUTS;
@@ -601,60 +683,64 @@ export class Solver {
         }
         for (const [types, p] of combos)
           for (const [nr, nb, np] of negs) {
-            const t = this.intern(layout.pos, layout.neg, spl, types, nr, nb);
-            if (!to.has(t.id)) this.charge(1);
-            to.set(t.id, (to.get(t.id) ?? 0) + pl * pp * p * np);
+            const t = this.intern(layout.pos, layout.neg, splIndex, types, nr, nb);
+            const had = to.get(t.id);
+            if (had == null) this.charge(1);
+            to.set(t.id, (had ?? 0) + pl * pp * p * np);
           }
       }
     }
-    const d = { key, to };
-    this.dists.set(key, d);
+    const d: Dist = { id: this.distCount++, to };
+    table.set(key, d);
     return d;
   }
 
   private spliceDist(s: State, ri: number): Dist | null {
+    if (s.spl) return null;
     const r = this.pool.splices[ri];
     const ra = this.roleOfStat.get(r.a);
     const rb = this.roleOfStat.get(r.b);
-    if (ra == null || rb == null || s.spl) return null;
-    const types = [...s.types];
-    const take = (roleId: number): number | null => {
-      const i = types.findIndex((t) => this.typeRole(t) === roleId);
-      if (i < 0) return null;
-      return types.splice(i, 1)[0];
-    };
+    if (ra == null || rb == null || !this.splicedGroups.has(r.result)) return null;
     // either ingredient may be the riven's negative trait (+Zoom with -Damage splices like +Damage with -Zoom)
-    const ta = take(ra);
-    const tb = take(rb);
+    const ia = s.types.findIndex((t) => t !== JUNK && this.typeRole(t) === ra);
+    const ib = s.types.findIndex((t, i) => i !== ia && t !== JUNK && this.typeRole(t) === rb);
     let positives: number[];
-    if (ta != null && tb != null) positives = [ta, tb];
-    else if (ta != null && s.negRole === rb) positives = [ta];
-    else if (tb != null && s.negRole === ra) positives = [tb];
+    if (ia >= 0 && ib >= 0) positives = [s.types[ia], s.types[ib]];
+    else if (ia >= 0 && s.negRole === rb) positives = [s.types[ia]];
+    else if (ib >= 0 && s.negRole === ra) positives = [s.types[ib]];
     else return null;
     const usedNeg = positives.length === 1;
-    if (!this.splicedGroups.has(r.result)) return null;
     // the spliced trait keeps the higher of the two ingredient rolls, whether an ingredient was positive or negative
     const level = this.splTh(r.result).filter((t) => positives.some((p) => this.meets(p, t)) || (usedNeg && this.negMeets(s, t))).length;
     // a splice whose roll cannot finish the target would only hold the layout: no splicer is spent on that
     if (!this.splicedCounts(r.result, level, s.pos, s.neg)) return null;
-    return { key: `s|${s.key}|${ri}`, to: this.spliceTo(s, types, usedNeg, `!${r.result}:${level}`) };
+    const types = s.types.filter((_, i) => i !== ia && i !== ib);
+    const spl = this.splOf(`!${r.result}:${level}`);
+    // rivens left with the same traits splice to the same results: one distribution serves them all
+    const key = `${spl}|${s.pos}${s.neg}|${types.join(",")}|${usedNeg ? "" : `${s.negRole}:${s.negB}`}`;
+    let d = this.spliceCache.get(key);
+    if (!d) {
+      d = { id: this.distCount++, to: this.spliceTo(s, types, usedNeg, spl) };
+      this.spliceCache.set(key, d);
+    }
+    return d;
   }
 
   /** The riven after a splice: `types` are the traits left; the refill takes the consumed positive's slot, or the negative's. */
-  private spliceTo(s: State, types: number[], usedNeg: boolean, spl: string): Map<number, number> {
+  private spliceTo(s: State, types: number[], usedNeg: boolean, spl: number): Map<number, number> {
     const to = new Map<number, number>();
+    const add = (st: State, p: number) => {
+      const had = to.get(st.id);
+      if (had == null) this.charge(1);
+      to.set(st.id, (had ?? 0) + p);
+    };
     if (usedNeg) {
       // replacement is a negative drawn from what is left
       const nc = this.roleCounts("neg");
       for (const t of types) if (t !== JUNK && this.roles[this.typeRole(t)].canNeg) this.taken(nc, this.typeRole(t));
       const tot = nc.reduce((a, b) => a + Math.max(0, b), 0);
       nc.forEach((c, roleId) => {
-        if (c > 0)
-          for (const [b, bp] of this.negDraws(roleId)) {
-            const st = this.intern(s.pos, s.neg, spl, types, roleId, b);
-            if (!to.has(st.id)) this.charge(1);
-            to.set(st.id, (to.get(st.id) ?? 0) + (c / tot) * bp);
-          }
+        if (c > 0) for (const [b, bp] of this.negDraws(roleId)) add(this.intern(s.pos, s.neg, spl, types, roleId, b), (c / tot) * bp);
       });
     } else {
       // the refill cannot repeat a trait still on the card (the consumed ingredients may come back)
@@ -663,11 +749,7 @@ export class Solver {
       if (s.negRole >= 0 && this.roles[s.negRole].canPos) this.taken(pc, s.negRole);
       for (const [pick, pp] of this.draws(pc, 1)) {
         const roleId = pick.findIndex((c) => c > 0);
-        for (const [bt, bp] of this.bucketDraws(roleId, 1)) {
-          const st = this.intern(s.pos, s.neg, spl, [...types, ...bt], s.negRole, s.negB);
-          if (!to.has(st.id)) this.charge(1);
-          to.set(st.id, (to.get(st.id) ?? 0) + pp * bp);
-        }
+        for (const [bt, bp] of this.bucketDraws(roleId, 1)) add(this.intern(s.pos, s.neg, spl, [...types, ...bt], s.negRole, s.negB), pp * bp);
       }
     }
     return to;
@@ -676,12 +758,12 @@ export class Solver {
   /** A cycle is the same action in every state that draws from its distribution: one object serves them all. */
   private cycleAction(s: State, lock: "none" | "neg" | number, drop: boolean): Action {
     const dist = this.cycleDist(s, lock, drop);
-    const key = `${dist.key}|${drop}`;
-    let a = this.cycles.get(key);
+    dist.cycle ??= [undefined, undefined];
+    let a = dist.cycle[drop ? 1 : 0];
     if (!a) {
       const locked = lock !== "none";
       a = { kind: "cycle", lock, recipe: -1, dist, cost: this.objective === "cycles" ? 1 : KUVA_UNLOCKED * (locked ? 2 : 1), locked, drop };
-      this.cycles.set(key, a);
+      dist.cycle[drop ? 1 : 0] = a;
     }
     return a;
   }
@@ -690,8 +772,10 @@ export class Solver {
     const out: Action[] = [];
     const cycles = (drop: boolean) => {
       out.push(this.cycleAction(s, "none", drop));
-      // any lock keeps the layout, so a trait the target does not want is worth locking too
-      for (const t of new Set(s.types)) if (t !== JUNK) out.push(this.cycleAction(s, t, drop));
+      // any lock keeps the layout, so a trait the target does not want is worth locking too (types are sorted)
+      s.types.forEach((t, i) => {
+        if (t !== JUNK && t !== s.types[i - 1]) out.push(this.cycleAction(s, t, drop));
+      });
       if (s.neg === 1 && s.negRole >= 0) out.push(this.cycleAction(s, "neg", drop));
     };
     cycles(false);
@@ -710,9 +794,8 @@ export class Solver {
    * wasted, a trait the plan spliced keeps its lock, and so does one on the card that still counts.
    */
   private canUnlockSpliced(s: State): boolean {
-    if (!s.spl || s.spl.startsWith("!")) return false;
-    const [tag, level] = s.spl.split(":");
-    return !this.splicedCounts(tag, Number(level), s.pos, s.neg);
+    if (!s.spl || s.splice.planned) return false;
+    return !this.splicedCounts(s.splice.tag, s.splice.level, s.pos, s.neg);
   }
 
   /**
@@ -723,6 +806,16 @@ export class Solver {
    * it, and only then does an existing one keep its lock.
    */
   private splicedCounts(tag: string, level: number, pos: number, neg: number): boolean {
+    const key = `${tag}:${level}|${pos}${neg}`;
+    let counts = this.countsCache.get(key);
+    if (counts == null) {
+      counts = this.splicedCountsNow(tag, level, pos, neg);
+      this.countsCache.set(key, counts);
+    }
+    return counts;
+  }
+
+  private splicedCountsNow(tag: string, level: number, pos: number, neg: number): boolean {
     if (!this.target.layouts.some((l) => l.pos === pos && l.neg === neg)) return false;
     if (neg === 1 && !this.roles.some((r) => r.canNeg && r.allowed)) return false;
     const mine = this.splicedGroups.get(tag) ?? [];
@@ -750,9 +843,12 @@ export class Solver {
     this.keepCache.clear();
     this.kuvaPolicy = null;
     this.steps = null;
+    this.settled = [];
     const s0 = this.stateFor(start);
     const queue = [s0.id];
-    const seen = new Set<number>([s0.id]);
+    const seen = new Uint8Array(Math.max(1024, this.states.length * 2));
+    let mark = seen;
+    mark[s0.id] = 1;
     // many states share one distribution (every unlocked cycle draws from the same one): walk its outcomes once
     const walked = new Set<Dist>();
     while (queue.length) {
@@ -764,31 +860,28 @@ export class Solver {
       for (const a of acts) {
         if (walked.has(a.dist)) continue;
         walked.add(a.dist);
-        for (const t of a.dist.to.keys())
-          if (!seen.has(t)) {
-            seen.add(t);
+        for (const t of a.dist.to.keys()) {
+          if (t >= mark.length) {
+            const grown = new Uint8Array(Math.max(t + 1, mark.length * 2));
+            grown.set(mark);
+            mark = grown;
+          }
+          if (!mark[t]) {
+            mark[t] = 1;
             queue.push(t);
           }
+        }
       }
     }
     const n = this.states.length;
     this.value = new Float64Array(n).fill(Number.POSITIVE_INFINITY);
     this.best = new Int32Array(n).fill(-1);
-    // Spliced states lead to unspliced ones by removing the spliced trait, and unspliced ones to spliced
-    // ones by splicing. Solve each side with the other side's values fixed and repeat: values only go
-    // down, and settle within a few rounds.
-    for (let round = 0; round < 50; round++) {
-      const before = this.value.slice();
-      this.sweep((s) => s.spl !== "");
-      this.sweep((s) => s.spl === "");
-      let changed = false;
-      for (let i = 0; i < n && !changed; i++) {
-        const a = before[i];
-        const b = this.value[i];
-        changed = a !== b && !(Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b)));
-      }
-      if (!changed) break;
-    }
+    // Three layers, each leading only to itself and the ones solved before it: a riven with a trait the plan spliced
+    // keeps it (it cannot splice again or drop it); an unspliced riven cycles to unspliced ones or splices into the
+    // first layer; a riven with a spliced trait from the card keeps it or drops it to an unspliced one.
+    this.sweep((s) => s.splice.planned);
+    this.sweep((s) => s.splice.index === 0);
+    this.sweep((s) => s.splice.index !== 0 && !s.splice.planned);
     return s0;
   }
 
@@ -812,9 +905,9 @@ export class Solver {
     // results on the other side (an unspliced riven after removing the spliced trait) have known values;
     // they join the running totals when the sweep reaches their value
     const outside = new Uint8Array(n);
-    // one running total per distribution and price; its users and results are kept in flat typed arrays
-    const accOf = new Map<string, number>();
-    const accAt = new Map<Action, number>();
+    // one running total per distribution and price (a cycle's price follows from its distribution: whether it locks)
+    const accOf = new Int32Array(this.distCount * 2).fill(-1);
+    const accIndex = (a: Action) => a.dist.id * 2 + (a.locked ? 1 : 0);
     const accDist: Dist[] = [];
     const accCost: number[] = [];
     const users: number[] = [];
@@ -826,8 +919,11 @@ export class Solver {
       this.best[id] = -1;
     }
     for (const id of ids) {
-      let t = this.isGoal(this.states[id]) ? 0 : Number.POSITIVE_INFINITY;
-      this.actions[id].forEach((a, ai) => {
+      const goal = this.isGoal(this.states[id]);
+      let t = goal ? 0 : Number.POSITIVE_INFINITY;
+      const acts = this.actions[id];
+      for (let ai = 0; ai < acts.length; ai++) {
+        const a = acts[ai];
         if (a.kind === "splice") {
           // successors are spliced states, already solved
           let v = 0;
@@ -836,29 +932,24 @@ export class Solver {
             t = v;
             this.best[id] = ai;
           }
-          return;
+          continue;
         }
-        let k = accAt.get(a);
-        if (k == null) {
-          const key = `${a.dist.key}|${a.cost}`;
-          k = accOf.get(key);
-          if (k == null) {
-            k = accDist.length;
-            accOf.set(key, k);
-            accDist.push(a.dist);
-            accCost.push(a.cost);
-            users.push(0);
-            for (const to of a.dist.to.keys())
-              if (!inSet[to] && !outside[to] && Number.isFinite(this.value[to])) {
-                outside[to] = 1;
-                heap.push(to, this.value[to]);
-              }
-          }
-          accAt.set(a, k);
+        let k = accOf[accIndex(a)];
+        if (k < 0) {
+          k = accDist.length;
+          accOf[accIndex(a)] = k;
+          accDist.push(a.dist);
+          accCost.push(a.cost);
+          users.push(0);
+          for (const to of a.dist.to.keys())
+            if (!inSet[to] && !outside[to] && Number.isFinite(this.value[to])) {
+              outside[to] = 1;
+              heap.push(to, this.value[to]);
+            }
         }
         users[k]++;
-      });
-      if (this.isGoal(this.states[id])) this.best[id] = -1;
+      }
+      if (goal) this.best[id] = -1;
       if (Number.isFinite(t)) heap.push(id, t);
     }
 
@@ -873,13 +964,15 @@ export class Solver {
     const userId = new Int32Array(userStart[accs]);
     const userAction = new Int32Array(userStart[accs]);
     const nextUser = userStart.slice(0, accs);
-    for (const id of ids)
-      this.actions[id].forEach((a, ai) => {
-        const k = accAt.get(a);
-        if (k == null) return;
+    for (const id of ids) {
+      const acts = this.actions[id];
+      for (let ai = 0; ai < acts.length; ai++) {
+        if (acts[ai].kind !== "cycle") continue;
+        const k = accOf[accIndex(acts[ai])];
         userId[nextUser[k]] = id;
         userAction[nextUser[k]++] = ai;
-      });
+      }
+    }
     // successor -> [distribution, probability], for results in this sweep or already solved
     const counts = (to: number) => inSet[to] === 1 || Number.isFinite(this.value[to]);
     const revStart = new Int32Array(n + 1);
@@ -907,13 +1000,15 @@ export class Solver {
     };
     const settle = (id: number, v: number) => {
       settled[id] = 1;
+      this.settled.push(id);
       this.value[id] = v;
-      for (const a of this.actions[id]) if (a.kind === "cycle") left[accAt.get(a) as number]--;
+      for (const a of this.actions[id]) if (a.kind === "cycle") left[accOf[accIndex(a)]]--;
       reach(id, v);
     };
 
     while (heap.size) {
-      const [code, v] = heap.pop();
+      const v = heap.topKey();
+      const code = heap.pop();
       if (code >= 0) {
         if (outside[code]) reach(code, v);
         else if (!settled[code]) settle(code, v);
@@ -1009,7 +1104,7 @@ export class Solver {
    * Returns the per-cycle chance of that, the route's expected cost, and the results worth keeping.
    */
   private keepSet(a: Action, v0: number): KeepResult {
-    const cacheKey = `${a.dist.key}|${a.cost}|${v0}`;
+    const cacheKey = `${a.dist.id}|${a.cost}|${v0}`;
     const cached = this.keepCache.get(cacheKey);
     if (cached) return cached;
     // strictly better, with room for rounding: equally good results (another state with the same value) are
@@ -1044,24 +1139,35 @@ export class Solver {
   private describe(keep: { to: number; p: number }[], a: Action, lockTag: string | null): Outcome[] {
     if (!keep.length) return [];
     const total = keep.reduce((x, y) => x + y.p, 0);
+    // results that ask for the same are one outcome: the same layout and kind of negative, the same useful traits
+    // besides the locked one, and the same negative when it feeds a wanted splice
     const agg = new Map<string, Outcome>();
     for (const { to, p } of keep) {
       const s = this.states[to];
       // the lock holds one trait; others of the same type are still asked for
-      const types = [...s.types];
-      if (typeof a.lock === "number") types.splice(types.indexOf(a.lock), 1);
+      const types: number[] = [];
+      let held = typeof a.lock !== "number";
+      for (const t of s.types) {
+        if (!held && t === a.lock) held = true;
+        else if (this.useful(t)) types.push(t);
+      }
+      // a negative that feeds a wanted splice: which one it is, and how high it rolled when that matters
+      const negNeed = s.neg === 1 && s.negRole >= 0 && this.roles[s.negRole].recipes.length > 0 && a.lock !== "neg";
+      const negAllowed = s.neg === 1 ? s.negRole >= 0 && this.roles[s.negRole].allowed : null;
+      const key = `${s.pos}${s.neg}|${negAllowed}|${types.join(",")}|${negNeed ? `${s.negRole}:${s.negB}` : ""}`;
+      const o = agg.get(key);
+      if (o) {
+        o.prob += p / total;
+        continue;
+      }
       const needs: Need[] = [];
-      const byRole = new Map<string, { stats: string[]; minW: number; n: number }>();
+      const byRole = new Map<number, { stats: string[]; minW: number; n: number }>();
       for (const t of types) {
-        if (!this.useful(t)) continue;
         const r = this.roles[this.typeRole(t)];
         const b = this.typeBucket(t);
-        const minW = b > 0 ? r.th[b - 1] : W_MIN;
-        const stats = lockTag ? r.stats.filter((x) => x !== lockTag) : r.stats;
-        const k = `${r.id}|${minW}`;
-        const g = byRole.get(k);
+        const g = byRole.get(t);
         if (g) g.n++;
-        else byRole.set(k, { stats, minW, n: 1 });
+        else byRole.set(t, { stats: lockTag ? r.stats.filter((x) => x !== lockTag) : r.stats, minW: b > 0 ? r.th[b - 1] : W_MIN, n: 1 });
       }
       for (const g of byRole.values()) {
         // as many traits of a role as it has stats: each of them, by name
@@ -1069,15 +1175,8 @@ export class Solver {
         else for (let i = 0; i < g.n; i++) needs.push({ stats: g.stats, minW: g.minW });
       }
       needs.sort((x, y) => x.stats[0].localeCompare(y.stats[0]));
-      // a negative that feeds a wanted splice: which one it is, and how high it rolled when that matters
-      if (s.neg === 1 && s.negRole >= 0 && this.roles[s.negRole].recipes.length && a.lock !== "neg")
-        needs.push({ stats: this.roles[s.negRole].stats, minW: s.negB > 0 ? this.roles[s.negRole].nth[s.negB - 1] : W_MIN, neg: true });
-      const negAllowed = s.neg === 1 ? s.negRole >= 0 && this.roles[s.negRole].allowed : null;
-      const layout = { pos: s.pos as 2 | 3, neg: s.neg as 0 | 1 };
-      const key = JSON.stringify([needs, negAllowed, layout]);
-      const o = agg.get(key);
-      if (o) o.prob += p / total;
-      else agg.set(key, { prob: p / total, needs, negAllowed, layout });
+      if (negNeed) needs.push({ stats: this.roles[s.negRole].stats, minW: s.negB > 0 ? this.roles[s.negRole].nth[s.negB - 1] : W_MIN, neg: true });
+      agg.set(key, { prob: p / total, needs, negAllowed, layout: { pos: s.pos as 2 | 3, neg: s.neg as 0 | 1 } });
     }
     return [...agg.values()].sort((x, y) => y.prob - x.prob);
   }
@@ -1088,18 +1187,37 @@ export class Solver {
   private sortedOf(dist: Dist, sorted: Map<Dist, SortedDist>): SortedDist {
     const known = sorted.get(dist);
     if (known) return known;
-    const list = [...dist.to].filter(([, p]) => p > 0).sort((a, b) => this.value[a[0]] - this.value[b[0]]);
-    this.charge(list.length);
+    // a distribution's results are all in one layer, where the order states settled in is the order of value: sort
+    // by that rank, each result with its place in the distribution in the low bits, as plain numbers
+    const { rank } = this.policySteps();
+    const ids: number[] = [];
+    const ps: number[] = [];
+    for (const [to, p] of dist.to)
+      if (p > 0) {
+        ids.push(to);
+        ps.push(p);
+      }
+    const n = ids.length;
+    const order = new Float64Array(n);
+    for (let i = 0; i < n; i++) order[i] = rank[ids[i]] * RANK_SPAN + i;
+    order.sort();
+    this.charge(n);
     const s: SortedDist = {
-      ids: Int32Array.from(list, ([to]) => to),
-      ps: Float64Array.from(list, ([, p]) => p),
-      values: Float64Array.from(list, ([to]) => this.value[to]),
-      chance: new Float64Array(list.length + 1),
+      ids: new Int32Array(n),
+      ps: new Float64Array(n),
+      values: new Float64Array(n),
+      chance: new Float64Array(n + 1),
       need: 0,
-      sums: new Float64Array(list.length + 1),
+      sums: new Float64Array(n + 1),
       filled: 0,
     };
-    for (let i = 0; i < list.length; i++) s.chance[i + 1] = s.chance[i] + s.ps[i];
+    for (let i = 0; i < n; i++) {
+      const j = order[i] % RANK_SPAN;
+      s.ids[i] = ids[j];
+      s.ps[i] = ps[j];
+      s.values[i] = this.value[ids[j]];
+      s.chance[i + 1] = s.chance[i] + ps[j];
+    }
     sorted.set(dist, s);
     return s;
   }
@@ -1128,12 +1246,18 @@ export class Solver {
     if (this.steps) return this.steps;
     const sorted = new Map<Dist, SortedDist>();
     const list: PolicyStep[] = [];
-    const order = this.states.filter((s) => Number.isFinite(this.value[s.id]) && !this.isGoal(s)).sort((a, b) => this.value[a.id] - this.value[b.id]);
-    for (const { id } of order) {
+    // the layers solve() sweeps, in its order, each in order of value: whatever a step keeps or splices into comes
+    // before it. States never settled (no finite value) rank last.
+    const rank = new Float64Array(this.states.length).fill(this.states.length);
+    this.settled.forEach((id, i) => {
+      rank[id] = i;
+    });
+    this.steps = { list, sorted, rank };
+    for (const id of this.settled) {
+      if (this.isGoal(this.states[id])) continue;
       const a = this.actions[id][this.best[id]];
       list.push(a.kind === "splice" ? { id, kind: "splice", dist: a.dist } : { id, kind: "cycle", locked: a.locked, ...this.keptPrefix(a, this.value[id], sorted) });
     }
-    this.steps = { list, sorted };
     return this.steps;
   }
 
@@ -1142,32 +1266,25 @@ export class Solver {
     if (this.objective === "kuva") return this.value;
     if (this.kuvaPolicy) return this.kuvaPolicy;
     const { list, sorted } = this.policySteps();
-    // One cycle costs at least the unlocked price. This gives a monotone lower starting bound.
-    const values = Float64Array.from(this.value, (v) => v * KUVA_UNLOCKED);
-    for (let round = 0; round < 1000; round++) {
-      let converged = true;
-      // states go in order of value, so the results a cycle keeps (lower values) are already updated this round,
-      // and every distribution's prefix sum only grows along the way
-      for (const s of sorted.values()) s.filled = 0;
-      for (const step of list) {
-        let next = 0;
-        if (step.kind === "splice") {
-          for (const [to, p] of step.dist.to) if (p > 0) next += p * values[to];
-        } else {
-          const s = step.s;
-          for (; s.filled < step.k; s.filled++) s.sums[s.filled + 1] = s.sums[s.filled] + s.ps[s.filled] * values[s.ids[s.filled]];
-          next = step.q > 0 ? (KUVA_UNLOCKED * (step.locked ? 2 : 1) + s.sums[step.k]) / step.q : Number.POSITIVE_INFINITY;
-        }
-        if (!Number.isFinite(next)) throw new Error("The selected policy has no finite Kuva expectation");
-        if (Math.abs(next - values[step.id]) > 1e-11 * Math.max(1, Math.abs(next))) converged = false;
-        values[step.id] = next;
+    // Every step keeps or splices into results that come before it in the list (see policySteps), so one pass in
+    // that order works each value out from final ones. Goal states are worth nothing; the rest are filled in.
+    const values = Float64Array.from(this.value, (v) => (v === 0 ? 0 : Number.POSITIVE_INFINITY));
+    // every distribution's prefix sum only grows along the way
+    for (const s of sorted.values()) s.filled = 0;
+    for (const step of list) {
+      let next = 0;
+      if (step.kind === "splice") {
+        for (const [to, p] of step.dist.to) if (p > 0) next += p * values[to];
+      } else {
+        const s = step.s;
+        for (; s.filled < step.k; s.filled++) s.sums[s.filled + 1] = s.sums[s.filled] + s.ps[s.filled] * values[s.ids[s.filled]];
+        next = step.q > 0 ? (KUVA_UNLOCKED * (step.locked ? 2 : 1) + s.sums[step.k]) / step.q : Number.POSITIVE_INFINITY;
       }
-      if (converged) {
-        this.kuvaPolicy = values;
-        return values;
-      }
+      if (!Number.isFinite(next)) throw new Error("The selected policy has no finite Kuva expectation");
+      values[step.id] = next;
     }
-    throw new Error("The selected policy's Kuva expectation did not converge");
+    this.kuvaPolicy = values;
+    return values;
   }
 
   private fullPriceAction(id: number, action: Action, values: Float64Array): number {
@@ -1258,6 +1375,9 @@ export class Solver {
     const kuva = new Float64Array(runs);
     const cycles = new Float64Array(runs);
     const splicers = new Float64Array(runs);
+    // what each state's cycle keeps, looked up once per state rather than once per cycle simulated
+    const keeps: (KeepResult | undefined)[] = [];
+    const firstKeep = acts[firstIndex].kind === "cycle" ? this.keepSet(acts[firstIndex], this.value[s0.id]) : undefined;
     for (let i = 0; i < runs; i++) {
       let id = s0.id;
       let done = cyclesDone;
@@ -1272,7 +1392,12 @@ export class Solver {
           id = sampleMap(a.dist.to, rng);
           sp++;
         } else {
-          const { q, keep, cumulative } = this.keepSet(a, this.value[id]);
+          let kept = ai === firstIndex && id === s0.id ? firstKeep : keeps[id];
+          if (!kept) {
+            kept = this.keepSet(a, this.value[id]);
+            keeps[id] = kept;
+          }
+          const { q, keep, cumulative } = kept;
           if (!(q > 0)) throw new Error("The selected route cannot make progress");
           const n = q >= 1 ? 1 : Math.max(1, Math.ceil(Math.log1p(-rng()) / Math.log1p(-q)));
           if (!Number.isSafeInteger(n) || !Number.isSafeInteger(done + n)) throw new Error("The requested roll is too rare to simulate at this precision");
@@ -1312,6 +1437,9 @@ export class Solver {
 
 // ---------- helpers ----------
 
+/** More than any distribution's number of results: a sort key is a result's rank times this, plus its place. */
+const RANK_SPAN = 2 ** 24;
+
 const factCache = [1];
 function factorial(n: number) {
   for (let i = factCache.length; i <= n; i++) factCache[i] = factCache[i - 1] * i;
@@ -1347,46 +1475,52 @@ function sampleCumulative(cumulative: Float64Array, u: number): number {
   return lo;
 }
 
+/** A binary heap of ids by key, smallest key first; equal keys come out in no set order. */
 class MinHeap {
   private ids: number[] = [];
   private keys: number[] = [];
   get size() {
     return this.ids.length;
   }
+  topKey() {
+    return this.keys[0];
+  }
   push(id: number, key: number) {
-    this.ids.push(id);
-    this.keys.push(key);
-    let i = this.ids.length - 1;
+    const { ids, keys } = this;
+    let i = ids.length;
+    ids.push(id);
+    keys.push(key);
     while (i > 0) {
       const p = (i - 1) >> 1;
-      if (this.keys[p] <= this.keys[i]) break;
-      this.swap(i, p);
+      if (keys[p] <= key) break;
+      ids[i] = ids[p];
+      keys[i] = keys[p];
       i = p;
     }
+    ids[i] = id;
+    keys[i] = key;
   }
-  pop(): [number, number] {
-    const top: [number, number] = [this.ids[0], this.keys[0]];
-    const lastId = this.ids.pop() as number;
-    const lastKey = this.keys.pop() as number;
-    if (this.ids.length) {
-      this.ids[0] = lastId;
-      this.keys[0] = lastKey;
+  /** Take the id with the smallest key (read the key first with topKey). */
+  pop(): number {
+    const { ids, keys } = this;
+    const top = ids[0];
+    const lastId = ids.pop() as number;
+    const lastKey = keys.pop() as number;
+    const n = ids.length;
+    if (n) {
       let i = 0;
       for (;;) {
         const l = 2 * i + 1;
-        const r = l + 1;
-        let m = i;
-        if (l < this.ids.length && this.keys[l] < this.keys[m]) m = l;
-        if (r < this.ids.length && this.keys[r] < this.keys[m]) m = r;
-        if (m === i) break;
-        this.swap(i, m);
+        if (l >= n) break;
+        const m = l + 1 < n && keys[l + 1] < keys[l] ? l + 1 : l;
+        if (keys[m] >= lastKey) break;
+        ids[i] = ids[m];
+        keys[i] = keys[m];
         i = m;
       }
+      ids[i] = lastId;
+      keys[i] = lastKey;
     }
     return top;
-  }
-  private swap(a: number, b: number) {
-    [this.ids[a], this.ids[b]] = [this.ids[b], this.ids[a]];
-    [this.keys[a], this.keys[b]] = [this.keys[b], this.keys[a]];
   }
 }
