@@ -37,7 +37,7 @@ Everything on screen serves that loop; anything else is one click away, not on t
 
 - ≥ 1180 px: left column 420 px (riven card, then target), right column routes. Left column scrolls on its own when tall.
 - < 1180 px: one column — card, target, routes.
-- 词条范围 fits the window: the title and switches stay put, the table scrolls in its own frame with the header row and stat column pinned; each casts a soft shade once content passes under it.
+- 词条范围 fits the window: the title and switches stay put, the table scrolls in its own frame with the header row and stat column pinned; each casts a soft shade once content passes under it. The frame is never shorter than 360 px (or the screen, if shorter): on a small screen the page scrolls down to it instead.
 - Scroll areas inside the page (table, popovers, weapon list): thin bar, `--ink-3` thumb (3:1 on the sheet) on no track, `--ink` under `prefers-contrast: more`.
 - Header: riven mark + title · 助手 / 词条范围 / 机制说明 · language menu · theme.
 - Language menu: one native `<select>` on every screen, drawn as a menu where `appearance: base-select` works (a plain select elsewhere). The button shows 文A and the language named in itself (简体中文 / 国服 / 繁體中文 / English; no flags, no codes); each option adds what that client calls a riven (裂罅 Mod / 裂隙振幅晶体 / 裂罅 MOD / Riven Mod). On phones the button is 文A alone.

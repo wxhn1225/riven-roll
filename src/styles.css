@@ -1678,12 +1678,12 @@ dialog.lightbox img {
 }
 
 /* ---------- ranges page ---------- */
-/* the page fits the window: the switches stay put and the table scrolls in its frame, under its header row and beside its stat column */
+/* the page fits the window: the switches stay put and the table scrolls in its frame, under its header row and beside its
+   stat column. On a screen too short for that, the page scrolls down to the frame instead of squeezing it. */
 .app:has(> .ranges) {
   display: flex;
   flex-direction: column;
-  height: 100svh;
-  min-height: 520px;
+  min-height: 100svh;
   padding-bottom: 12px;
 }
 .app:has(> .ranges) .site-foot {
@@ -1692,10 +1692,15 @@ dialog.lightbox img {
 }
 .ranges {
   display: flex;
-  flex: 1;
+  flex: 1 0 auto;
   flex-direction: column;
-  min-height: 0;
   margin-top: 28px;
+}
+/* the room left, and never less than a frame of rows (or the whole screen, when that is shorter) */
+.ranges > .table-wrap {
+  flex: 1 0 auto;
+  height: 0;
+  min-height: min(360px, calc(100svh - 32px));
 }
 .ranges > .muted {
   margin-bottom: 0;
