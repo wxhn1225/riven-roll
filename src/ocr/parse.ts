@@ -1,5 +1,5 @@
 // Turns OCR text boxes from a game screenshot into riven cards.
-import { CLASSES, GAME, LANGS, type Lang } from "../engine/data";
+import { CLASSES, GAME, LANGS, type Lang, type Weapon } from "../engine/data";
 import type { Layout } from "../engine/formula";
 import { foldOcr } from "../hant";
 
@@ -84,7 +84,14 @@ const statNames: NameEntry[] = (() => {
 
 const statDefByTag = new Map(CLASSES.flatMap((c) => GAME.classes[c].stats.map((s) => [s.tag, s] as const)));
 
-const weaponNames = byLength(GAME.weapons.flatMap((w) => LANGS.map((lang) => ({ name: squashWeapon(w.name[lang]), folded: foldOcr(squashWeapon(w.name[lang])), id: w.id, lang }))));
+const weaponNames = byLength(
+  GAME.weapons.flatMap((weapon) =>
+    LANGS.map((lang) => {
+      const name = squashWeapon(weapon.name[lang]);
+      return { name, folded: foldOcr(name), weapon, lang };
+    }),
+  ),
+);
 
 function matchStat(text: string): NameEntry | null {
   const t = squash(text);
@@ -220,11 +227,46 @@ const chinese = (s: string) => (s.match(/[一-鿿]/g) ?? []).length >= 2;
 /** characters a 繁中 cycle screen is full of (傷害, 暴擊, 剩餘, 適用於, 循環, 鎖定) and a 简中 one never shows */
 const HANT = /[傷擊撃機餘適於環鎖彈裝後對點觸發變凍電衝屬顯級]/g;
 
+function weaponEnd(text: string, letters: number): number {
+  let end = 0;
+  while (letters > 0 && end < text.length) {
+    if (!/[\s·・•]/.test(text[end])) letters--;
+    end++;
+  }
+  return end;
+}
+
+const spelling = (s: string) => s.trim().replace(/\s+/g, " ").replace(/[・•]/g, "·").toLowerCase();
+
+function traditionalSpelling(text: string, weapon: Weapon): boolean {
+  const written = spelling(text);
+  return written === spelling(weapon.name.tc) && LANGS.every((l) => l === "tc" || spelling(weapon.name[l]) !== written);
+}
+
+function titleLanguage(title: string, weapon?: Weapon): Lang | null {
+  if (weapon) {
+    const text = foldOcr(squashWeapon(title));
+    let length = 0;
+    let nearLength = 0;
+    for (const lang of LANGS) {
+      const name = foldOcr(squashWeapon(weapon.name[lang]));
+      if (text.startsWith(name)) length = Math.max(length, name.length);
+      else if (oneHanOff(text.slice(0, name.length), name)) nearLength = Math.max(nearLength, name.length);
+    }
+    if (length || nearLength) {
+      const end = weaponEnd(title, length || nearLength);
+      if (/[一-鿿]\s*[-·・•]|[-·・•]\s*[一-鿿]/.test(title.slice(end))) return "cn";
+      return traditionalSpelling(title.slice(0, end), weapon) ? "tc" : null;
+    }
+  }
+  return /[一-鿿].*[-·].*[一-鿿]/.test(title) ? "cn" : null;
+}
+
 /**
  * lines: for each trait line, the languages that write its stat name the way it was read (null: read only with 繁中
  * folded). marks: the same for other text read as written, the weapon's name and the card footer.
  */
-function detectLang(items: OcrItem[], titles: string[], lines: (Lang[] | null)[], marks: Lang[][]): Lang | null {
+function detectLang(items: OcrItem[], titles: string[], lines: (Lang[] | null)[], marks: Lang[][], weapon: Weapon | undefined): Lang | null {
   // the stat names say it first: an English client writes them in English, whatever stray marks are read around them
   if (lines.length && lines.filter((v) => v?.includes("en")).length * 2 > lines.length) return "en";
   const all = items.map((i) => i.text).join(" ");
@@ -236,10 +278,12 @@ function detectLang(items: OcrItem[], titles: string[], lines: (Lang[] | null)[]
   const hans = votes.filter((v) => v.every((l) => l === "zh" || l === "cn")).length;
   if (hant > hans || (all.match(HANT) ?? []).length >= 3) return "tc";
   if (/裂隙振幅晶体|振幅晶体|克隆尼|科普斯|异变感染体/.test(all)) return "cn";
+  const titleLangs = titles.map((title) => titleLanguage(title, weapon));
+  if (titleLangs.includes("cn")) return "cn";
+  if (titleLangs.includes("tc") && !hans) return "tc";
   if (/裂罅|Grineer|Corpus|Infested/.test(all) && anyChinese) return "zh";
   // 国服 riven names use Chinese parts (分裂, 寒潮); 简中 keeps Latin (sati, geli)
   for (const t of titles) {
-    if (/[一-鿿].*[-·].*[一-鿿]/.test(t)) return "cn";
     if (/[一-鿿]/.test(t) && /[a-z]{3,}/i.test(t)) return "zh";
   }
   if (anyChinese) return "zh";
@@ -313,14 +357,15 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
 
   // weapon: an exact weapon name on screen ("适用于" panel), else the start of a riven title; read as written first,
   // then with 繁中 folded (the reader writes 絕路 as 絶路, 雙槍 as 雙檐)
-  let weaponId: string | null = null;
+  let weapon: Weapon | undefined;
+  let standaloneName: string | undefined;
   for (const [key, form] of [
     ["name", squashWeapon],
     ["folded", (x: string) => foldOcr(squashWeapon(x))],
   ] as const) {
     // a name read as written also says which clients write it that way
     const found = (hit: (typeof weaponNames)[number]) => {
-      weaponId = hit.id;
+      weapon = hit.weapon;
       if (key === "name") marks.push(hit.langs);
     };
     for (const i of items) {
@@ -328,11 +373,12 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
       const hit = weaponNames.find((w) => w[key] === t);
       if (hit) {
         found(hit);
+        standaloneName = i.text;
         break;
       }
     }
     // one Latin letter is too little to start a title with, but one Chinese character can be a whole name (翁 is Okina in 简中)
-    if (!weaponId)
+    if (!weapon)
       for (const title of titles) {
         const t = form(title);
         const hit = weaponNames.find((w) => (w[key].length >= 2 || /[一-鿿]/.test(w[key])) && t.startsWith(w[key]));
@@ -341,19 +387,19 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
           break;
         }
       }
-    if (weaponId) break;
+    if (weapon) break;
   }
   // a character read wrong (天薙刀 as 天雍刀, 冰凇 as 冰松): a title that starts with a Chinese name but for one character
   // names that weapon, the longest such name (雷克斯双枪 over 雷克斯) when no other weapon of that length is as close;
   // a two-character name only right before the riven's own Latin name
-  if (!weaponId)
+  if (!weapon)
     for (const title of titles) {
       const t = foldOcr(squashWeapon(title));
       const near = weaponNames.filter((w) => (w.folded.length >= 3 || (w.folded.length === 2 && /[a-z]/.test(t[2] ?? ""))) && oneHanOff(t.slice(0, w.folded.length), w.folded));
       const longest = Math.max(0, ...near.map((w) => w.folded.length));
-      const ids = new Set(near.filter((w) => w.folded.length === longest).map((w) => w.id));
-      if (ids.size === 1) {
-        weaponId = [...ids][0];
+      const weapons = new Set(near.filter((w) => w.folded.length === longest).map((w) => w.weapon));
+      if (weapons.size === 1) {
+        weapon = [...weapons][0];
         break;
       }
     }
@@ -374,11 +420,12 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
   return {
     lang: detectLang(
       items,
-      titles,
+      standaloneName ? [...titles, standaloneName] : titles,
       traitItems.map((t) => t.langs),
       marks,
+      weapon,
     ),
-    weaponId,
+    weaponId: weapon?.id ?? null,
     cards,
     kuva,
     cycleCost,

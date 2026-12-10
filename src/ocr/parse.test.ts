@@ -19,12 +19,12 @@ import { parseScreen } from "./parse";
 
 const EPITAPH_PRIME = "/Lotus/Weapons/Tenno/Pistols/PrimeEpitaph/PrimeEpitaphSidearmWeapon";
 const brief = (t: { tag: string; shown: number | null; curse: boolean }) => `${t.curse ? "-" : "+"}${t.tag.replace(/^Weapon|Mod$/g, "")}:${t.shown}`;
-/** the weapon found in the 天薙刀 photo with its title read as `text`, without its second line ("loctitox") */
-const title = (text: string) =>
+const titledScreen = (text: string) =>
   parseScreen(
     zh_amanata.items.flatMap((i) => (i.text === "天雍刀Acrg-" ? [{ ...i, text }] : i.text === "loctitox" ? [] : [i])),
     zh_amanata.width,
-  ).weaponId;
+  );
+const title = (text: string) => titledScreen(text).weaponId;
 
 describe("parseScreen on 国服 screenshots", () => {
   it("reads a single card with weapon, MR, cycles, kuva and price", () => {
@@ -158,11 +158,22 @@ describe("parseScreen on 国服 screenshots", () => {
     expect(title("鹅Acrg-")).toBeNull();
   });
 
-  it("finds a weapon whose name has a middle dot whether OCR keeps, spaces, or drops it", () => {
-    const kripath = "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne";
-    for (const text of ["瘟疫·克里帕丝 Acricron", "瘟疫 克里帕丝 Acricron", "瘟疫克里帕丝Acricron"]) expect(title(text), text).toBe(kripath);
+  it.each([
+    ["克里帕丝", "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne"],
+    ["奇沃", "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipTwo"],
+  ])("reads the 简中 weapon and language for 瘟疫·%s", (name, weaponId) => {
+    for (const separator of ["·", "・", "•", " ", ""]) {
+      const text = `瘟疫${separator}${name} Acricron`;
+      expect(titledScreen(text), text).toMatchObject({ weaponId, lang: "zh" });
+    }
+  });
+
+  it("distinguishes a dot in the weapon name from a 国服 riven suffix", () => {
     const kuvaHek = "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Hek/KuvaHekWeapon";
-    for (const text of ["赤毒·海克 Satiata", "赤毒 海克 Satiata", "赤毒海克Satiata"]) expect(title(text), text).toBe(kuvaHek);
+    for (const weapon of ["赤毒·海克", "赤毒 海克", "赤毒海克"]) {
+      expect(titledScreen(`${weapon}Satiata`)).toMatchObject({ weaponId: kuvaHek, lang: "zh" });
+      expect(titledScreen(`${weapon}重伤·异变`)).toMatchObject({ weaponId: kuvaHek, lang: "cn" });
+    }
   });
 
   it("finds a weapon read one character off before a 国服 riven name", () => {
@@ -369,6 +380,29 @@ describe("parseScreen on a 繁中 screen", () => {
     { text: "104", box: { x: 700, y: 40 + 30 + 30 * (lines.length - 1), w: 45, h: 24 }, conf: 1 },
   ];
   const melee = (line: string) => card(["翁 Acricron", line, "+101.2% 暴擊傷害", "+101.2% 毒素傷害", "-90% 狀態持續時間", "精通段位 10"]);
+
+  it.each([
+    ["赤毒 布拉克", "赤毒·布拉克", "/Lotus/Weapons/Grineer/KuvaLich/Secondaries/Brakk/KuvaBrakk"],
+    ["苦痛 德特昂", "苦痛·德特昂", "/Lotus/Weapons/VoidTrader/VTDetron"],
+  ])("reads %s without a footer when both clients use the same trait names", (tc, zh, weaponId) => {
+    for (const [name, lang] of [
+      [tc, "tc"],
+      [zh, "zh"],
+    ]) {
+      const items = card([`${name} Croninok`, "+88.7% 射速", "+3.2 穿透"]);
+      expect(parseScreen(items, 1000), name).toMatchObject({ weaponId, lang });
+    }
+  });
+
+  it.each([
+    ["赤毒布拉克", "赤毒 布拉克 Croninok", "tc"],
+    ["赤毒 布拉克", "赤毒布拉克 Croninok", "tc"],
+    ["赤毒 布拉克", "赤毒布拉克 重伤·异变", "cn"],
+  ])("reads the language with %s in the weapon panel and %s on the card", (panel, text, lang) => {
+    const items = card([text, "+88.7% 射速", "+3.2 穿透"]);
+    items.push({ text: panel, box: { x: 10, y: 10, w: 100, h: 24 }, conf: 1 });
+    expect(parseScreen(items, 1000)).toMatchObject({ weaponId: "/Lotus/Weapons/Grineer/KuvaLich/Secondaries/Brakk/KuvaBrakk", lang });
+  });
 
   it("reads the two 繁中 melee stats that hold their number in the middle", () => {
     const slide = parseScreen(melee("滑行攻擊 +135% 暴擊機率"), 1000).cards[0].traits[0];
