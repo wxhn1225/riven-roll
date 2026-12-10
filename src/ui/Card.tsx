@@ -5,7 +5,7 @@ import type { Pool } from "../engine/pool";
 import { nameMatches, searchForm } from "../hant";
 import type { Strings } from "../i18n";
 import { type OcrModel, watchOcrModel } from "../ocr/client";
-import { type CardDraft, cardLayout, fillLayout, plannedRoll, readQuality, type Session, shownRange, type TraitDraft } from "../state";
+import { type CardDraft, cardLayout, fillLayout, matchesOldPhysicalValue, plannedRoll, readQuality, type Session, shownRange, type TraitDraft } from "../state";
 import { DispositionField, NumberField } from "./controls";
 import { KuvaIcon, RivenMark, WeaponImage } from "./icons";
 import { StatPicker } from "./StatPicker";
@@ -102,6 +102,8 @@ export function Card({ s, session, cls, pool, shot, ocr, barFor, onPick, onWeapo
   const row = (t: TraitDraft, curse: boolean, set: (t: TraitDraft) => void, remove: () => void, key: string) => {
     const def = cls && t.tag ? statOf(cls, t.tag) : undefined;
     const q = cls && layout ? readQuality(cls, layout, t, curse) : null;
+    const oldPhysical = q?.valid === false && cls && layout && matchesOldPhysicalValue(cls, layout, t, curse);
+    const warning = q && !q.valid ? (oldPhysical ? s.card.oldPhysical : s.card.invalid) : undefined;
     const bar = !curse && t.tag ? barFor(t.tag) : null;
     // the roll the plan uses (the top of a spliced trait's range), so the card and the plan agree on what is met
     const w = q?.valid && cls && t.tag ? plannedRoll(cls, t.tag, q) : null;
@@ -141,9 +143,9 @@ export function Card({ s, session, cls, pool, shot, ocr, barFor, onPick, onWeapo
             onChange={([tag]) => set(t.shown == null || t.auto ? { tag, shown: null, auto: true } : { tag, shown: signedDisplayInput(statOf(cls, tag), curse, t.shown) })}
           />
         )}
-        <span className={`trait-w${meets === true ? " hi" : meets === false ? " lo" : ""}`} title={q && !q.valid ? s.card.invalid : undefined}>
+        <span className={`trait-w${meets === true ? " hi" : meets === false ? " lo" : ""}`} title={warning}>
           {w != null ? w.toFixed(3) : ""}
-          {q && !q.valid && <span className="warn-dot" role="img" aria-label={s.card.invalid} />}
+          {warning && <span className="warn-dot" role="img" aria-label={warning} />}
         </span>
         <span className="trait-bar" aria-hidden="true">
           {w != null && <i style={{ width: `${((w - 0.9) / 0.2) * 100}%` }} className={meets === true ? "hi" : meets === false ? "lo" : undefined} />}
@@ -152,7 +154,12 @@ export function Card({ s, session, cls, pool, shot, ocr, barFor, onPick, onWeapo
         <button type="button" className="icon-btn" aria-label={s.card.remove} onClick={remove}>
           ×
         </button>
-        {def && range && <small className="trait-range">{s.card.range(formatDisplay(def, range[0]), formatDisplay(def, range[1]))}</small>}
+        {def && range && (
+          <small className="trait-range">
+            {s.card.range(formatDisplay(def, range[0]), formatDisplay(def, range[1]))}
+            {oldPhysical && <> · {s.card.oldPhysical}</>}
+          </small>
+        )}
       </li>
     );
   };

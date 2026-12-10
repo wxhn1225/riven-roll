@@ -42,12 +42,12 @@ export function setDisposition(d: number) {
 export const currentDisposition = () => disposition;
 
 /** Raw modifier v for a roll quality W. */
-export function rawValue(stat: StatDef, layout: Layout, curse: boolean, w: number, rank = GAME.layout.maxRank): number {
+export function rawValue(stat: StatDef, layout: Layout, curse: boolean, w: number, rank = GAME.layout.maxRank, weaponDisposition = disposition): number {
   if (!Number.isFinite(w) || !Number.isFinite(stat.base) || !Number.isInteger(rank) || rank < 0 || rank > GAME.layout.maxRank) return Number.NaN;
   if ((layout.pos !== 2 && layout.pos !== 3) || (layout.neg !== 0 && layout.neg !== 1) || (curse && !layout.neg)) return Number.NaN;
   const f = Math.fround;
   const cfg = GAME.layout;
-  const shared = f(f(10) * f(f(1) * f(f(disposition) * f(cfg.specificFit))));
+  const shared = f(f(10) * f(f(1) * f(f(weaponDisposition) * f(cfg.specificFit))));
   const base = f(stat.base);
   const quality = f(w);
   const value0 = curse

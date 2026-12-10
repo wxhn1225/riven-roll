@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { statOf } from "./data";
+import { CLASSES, statOf } from "./data";
 import {
   DEFAULT_DISPOSITION,
   DISPOSITION_MAX,
@@ -56,6 +56,15 @@ describe("display round trip", () => {
 });
 
 describe("ordered card arithmetic and schema rounding", () => {
+  it.each(CLASSES)("shows the full-rank physical bonuses and penalties on %s Rivens", (cls) => {
+    for (const tag of ["WeaponImpactDamageMod", "WeaponArmorPiercingDamageMod", "WeaponSlashDamageMod"]) {
+      const stat = statOf(cls, tag);
+      expect(displayNumber(stat, rawValue(stat, L31, false, 1))).toBe(202.5);
+      expect(displayNumber(stat, rawValue(stat, L31, true, 1))).toBe(-162);
+      expect(displayNumber(stat, rawValue(stat, L31, false, 1.1))).toBe(222.8);
+    }
+  });
+
   it("preserves binary32 steps at a visible rounding boundary", () => {
     const heat = statOf("Rifle", "WeaponFireDamageMod");
     const value = rawValue(heat, { pos: 2, neg: 1 }, false, 1);

@@ -227,10 +227,21 @@ export function repairSession(saved: unknown): Session {
     neg: trait(c.neg),
     cycles: count(c.cycles, 0),
   };
+  const weapon = typeof saved.weaponId === "string" ? weaponById(saved.weaponId) : undefined;
+  const disposition =
+    isNum(saved.disposition) && saved.disposition >= DISPOSITION_MIN && saved.disposition <= DISPOSITION_MAX ? tidyDisposition(saved.disposition) : DEFAULT_DISPOSITION;
+  if (weapon) {
+    const layout = fillLayout(card);
+    for (const t of [...card.pos, card.neg]) {
+      if (!t?.auto || oldPhysicalBase(weapon.cls, t.tag) == null) continue;
+      const stat = statOf(weapon.cls, t.tag);
+      t.shown = displayNumber(stat, rawValue(stat, layout, t === card.neg, W_MIN, GAME.layout.maxRank, disposition));
+    }
+  }
   return {
     lang: isLang(saved.lang) ? saved.lang : base.lang,
     // a weapon that was listed twice under one name now has one id
-    weaponId: typeof saved.weaponId === "string" ? (weaponById(saved.weaponId)?.id ?? null) : null,
+    weaponId: weapon?.id ?? null,
     card,
     target,
     kuva: isNum(saved.kuva) && saved.kuva >= 0 ? saved.kuva : null,
@@ -238,8 +249,7 @@ export function repairSession(saved: unknown): Session {
     step: tally(saved.step),
     total: tally(saved.total),
     log: Array.isArray(saved.log) ? saved.log.filter((e): e is LogEntry => isObj(e) && isNum(e.at) && typeof e.text === "string") : [],
-    disposition:
-      isNum(saved.disposition) && saved.disposition >= DISPOSITION_MIN && saved.disposition <= DISPOSITION_MAX ? tidyDisposition(saved.disposition) : DEFAULT_DISPOSITION,
+    disposition,
     counted: Array.isArray(saved.counted) ? saved.counted.filter((k): k is string => typeof k === "string").map(upgradeCounted) : [],
   };
 }
@@ -302,6 +312,19 @@ export function readQuality(cls: RivenClass, layout: Layout, t: TraitDraft, curs
   return qualityFromDisplay(stat, layout, curse, t.shown);
 }
 
+function oldPhysicalBase(cls: RivenClass, tag: string): number | null {
+  if (tag !== "WeaponImpactDamageMod" && tag !== "WeaponArmorPiercingDamageMod" && tag !== "WeaponSlashDamageMod") return null;
+  if (cls === "Archgun") return 0.01;
+  if (cls === "Melee" || cls === "Zaw") return 0.0133;
+  return tag === "WeaponArmorPiercingDamageMod" ? 0.01333 : 0.013333;
+}
+
+export function matchesOldPhysicalValue(cls: RivenClass, layout: Layout, t: TraitDraft, curse: boolean): boolean {
+  const base = oldPhysicalBase(cls, t.tag);
+  if (base == null || t.shown == null) return false;
+  return qualityFromDisplay({ ...statOf(cls, t.tag), base }, layout, curse, t.shown).valid;
+}
+
 /** Engine card from the editor, or null while something is missing. */
 export type CardProblem =
   | { kind: "incomplete" }
@@ -310,7 +333,7 @@ export type CardProblem =
   | { kind: "notPositive"; tag: string }
   | { kind: "notNegative"; tag: string }
   | { kind: "twoSpliced" }
-  | { kind: "impossible"; tag: string; shown: number; layout: Layout };
+  | { kind: "impossible" | "oldPhysicalValue"; tag: string; shown: number; layout: Layout };
 
 /**
  * The riven's cycle count after a cycle whose old/new comparison was read from a screenshot. A cycle counts
@@ -447,7 +470,8 @@ export function cardProblem(cls: RivenClass, card: CardDraft): CardProblem | nul
   if (card.pos.filter((t) => statOf(cls, t.tag).spliced).length > 1) return { kind: "twoSpliced" };
   for (const { t, curse } of traits) {
     const q = readQuality(cls, layout, t, curse);
-    if (!q?.valid || !Number.isFinite(q.w)) return { kind: "impossible", tag: t.tag, shown: t.shown as number, layout };
+    if (!q?.valid || !Number.isFinite(q.w))
+      return { kind: matchesOldPhysicalValue(cls, layout, t, curse) ? "oldPhysicalValue" : "impossible", tag: t.tag, shown: t.shown as number, layout };
   }
   return null;
 }

@@ -237,6 +237,40 @@ describe("which cycle a comparison shows", () => {
 });
 
 describe("a saved session", () => {
+  it("keeps the card and target while an old physical value is corrected", () => {
+    const session = demoSession("zh");
+    const tag = "WeaponSlashDamageMod";
+    session.card.pos[0] = { tag, shown: 135 };
+    session.target.sets = [[{ tags: [tag], tier: "value", value: 150 }]];
+    session.total = { cycles: 9, kuva: 42000 };
+    session.counted = ["cycle:160"];
+    session.log = [{ at: 1, text: "160" }];
+    const saved = repairSession({ ...session, version: 2 });
+    expect(saved).toEqual(session);
+    expect(toEngineCard("Pistol", saved.card)).toBeNull();
+    expect(cardProblem("Pistol", saved.card)).toEqual({ kind: "oldPhysicalValue", tag, shown: 135, layout: L31 });
+    saved.card.pos[0].shown = 202.5;
+    expect(cardProblem("Pistol", repairSession({ ...saved, version: 2 }).card)).toBeNull();
+    expect(toEngineCard("Pistol", saved.card)).not.toBeNull();
+    saved.card.pos[0].shown = 13.5;
+    expect(cardProblem("Pistol", saved.card)?.kind).toBe("impossible");
+    saved.card.pos[0].shown = 202.5;
+    saved.card.neg = { tag: "WeaponImpactDamageMod", shown: -108 };
+    expect(cardProblem("Pistol", saved.card)?.kind).toBe("oldPhysicalValue");
+  });
+
+  it("refreshes automatic physical values using the saved disposition and layout", () => {
+    const session = demoSession("zh");
+    session.disposition = 0.7;
+    session.card.pos[0] = { tag: "WeaponSlashDamageMod", shown: 70.9, auto: true };
+    session.card.neg = { tag: "WeaponImpactDamageMod", shown: -56.7, auto: true };
+    const read = repairSession({ ...session, version: 2 });
+    setDisposition(0.7);
+    expect(read.card).toEqual(withAutoValues("Pistol", session.card));
+    expect(readQuality("Pistol", L31, read.card.pos[0], false)?.lo).toBe(0.9);
+    expect(read.card.neg && readQuality("Pistol", L31, read.card.neg, true)?.lo).toBe(0.9);
+  });
+
   it("survives damaged parts, keeping the rest", () => {
     const good = { ...demoSession("en"), version: 2 };
     const s = repairSession({ ...good, card: null, target: { ...good.target, sets: "x", tiers: { mid: "a" } }, step: 5, log: [1, { at: 1, text: "ok" }] });

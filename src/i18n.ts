@@ -64,6 +64,7 @@ export function strings(l: Lang) {
         cycles: "Cycles",
         kuvaLeft: "Left",
         invalid: `Not possible here. Is “${show}” ticked?`,
+        oldPhysical: "This value fits the pre-U45 range. Enter the current value or paste a new screenshot.",
         demo: "Example",
         clear: "Clear",
       },
@@ -194,6 +195,8 @@ export function strings(l: Lang) {
               return `${name(p.tag)} can't be a negative trait.`;
             case "twoSpliced":
               return "A riven holds only one spliced trait.";
+            case "oldPhysicalValue":
+              return `Update the ${name(p.tag)} value to continue.`;
             case "impossible":
               return `${name(p.tag)} can't show ${value(p.tag, p.shown)} on a ${p.layout.pos}+${p.layout.neg} riven. Check the number and its sign, and that “${show}” is ticked in game.`;
             default:
@@ -286,6 +289,7 @@ export function strings(l: Lang) {
         cycles: "已循環",
         kuvaLeft: "剩餘",
         invalid: `這個數值不可能，請確認已勾選「${show}」`,
+        oldPhysical: "這個數值符合 U45 前的範圍。請填入遊戲目前顯示的數值，或貼上新截圖。",
         demo: "範例",
         clear: "清除",
       },
@@ -415,6 +419,8 @@ export function strings(l: Lang) {
               return `「${name(p.tag)}」不能作為負面特性。`;
             case "twoSpliced":
               return "一張卡只能有一條拼接特性。";
+            case "oldPhysicalValue":
+              return `請更新「${name(p.tag)}」的數值。`;
             case "impossible":
               return `${p.layout.pos}+${p.layout.neg} 的卡上「${name(p.tag)}」不可能是 ${value(p.tag, p.shown)}：檢查數字和正負號，以及遊戲裡是否勾選了「${show}」。`;
             default:
@@ -506,6 +512,7 @@ export function strings(l: Lang) {
       cycles: "已循环",
       kuvaLeft: "剩余",
       invalid: `这个数值不可能，确认勾选了「${show}」`,
+      oldPhysical: "这个数值符合 U45 前的范围。请填入游戏里现在显示的数值，或贴一张新截图。",
       demo: "示例",
       clear: "清空",
     },
@@ -635,6 +642,8 @@ export function strings(l: Lang) {
             return `「${name(p.tag)}」不能作为负面属性。`;
           case "twoSpliced":
             return "一张卡只能有一条熔接属性。";
+          case "oldPhysicalValue":
+            return `请更新「${name(p.tag)}」的数值。`;
           case "impossible":
             return `${p.layout.pos}+${p.layout.neg} 的卡上「${name(p.tag)}」不可能是 ${value(p.tag, p.shown)}：检查数字和正负号，以及游戏里是否勾选了「${show}」。`;
           default:
