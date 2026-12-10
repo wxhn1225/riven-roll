@@ -56,6 +56,8 @@ interface NameEntry {
 const stripParen = (s: string) => s.replace(/[（(].*$/, "").trim();
 /** a name or a line as compared: no spaces, lower case, and one comma (lines are read with "，" made ","; 重擊時，近戰傷害) */
 const squash = (s: string) => s.replace(/\s+/g, "").replace(/，/g, ",").toLowerCase();
+/** weapon names also drop middle dots, which OCR often misses or turns into spaces (赤毒·海克, 瘟疫·克里帕丝) */
+const squashWeapon = (s: string) => squash(s).replace(/[·・•]/g, "");
 
 /** Gives each name the languages that write it that way, longest names first. */
 function byLength<T extends { name: string; lang: Lang }>(entries: T[]): (T & { langs: Lang[] })[] {
@@ -82,7 +84,7 @@ const statNames: NameEntry[] = (() => {
 
 const statDefByTag = new Map(CLASSES.flatMap((c) => GAME.classes[c].stats.map((s) => [s.tag, s] as const)));
 
-const weaponNames = byLength(GAME.weapons.flatMap((w) => LANGS.map((lang) => ({ name: squash(w.name[lang]), folded: foldOcr(squash(w.name[lang])), id: w.id, lang }))));
+const weaponNames = byLength(GAME.weapons.flatMap((w) => LANGS.map((lang) => ({ name: squashWeapon(w.name[lang]), folded: foldOcr(squashWeapon(w.name[lang])), id: w.id, lang }))));
 
 function matchStat(text: string): NameEntry | null {
   const t = squash(text);
@@ -313,8 +315,8 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
   // then with 繁中 folded (the reader writes 絕路 as 絶路, 雙槍 as 雙檐)
   let weaponId: string | null = null;
   for (const [key, form] of [
-    ["name", squash],
-    ["folded", (x: string) => foldOcr(squash(x))],
+    ["name", squashWeapon],
+    ["folded", (x: string) => foldOcr(squashWeapon(x))],
   ] as const) {
     // a name read as written also says which clients write it that way
     const found = (hit: (typeof weaponNames)[number]) => {
@@ -346,7 +348,7 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
   // a two-character name only right before the riven's own Latin name
   if (!weaponId)
     for (const title of titles) {
-      const t = foldOcr(squash(title));
+      const t = foldOcr(squashWeapon(title));
       const near = weaponNames.filter((w) => (w.folded.length >= 3 || (w.folded.length === 2 && /[a-z]/.test(t[2] ?? ""))) && oneHanOff(t.slice(0, w.folded.length), w.folded));
       const longest = Math.max(0, ...near.map((w) => w.folded.length));
       const ids = new Set(near.filter((w) => w.folded.length === longest).map((w) => w.id));

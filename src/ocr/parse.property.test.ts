@@ -11,6 +11,7 @@ import { type OcrItem, parseScreen } from "./parse";
 
 const HAN = /[一-鿿]/;
 const squash = (s: string) => s.replace(/\s+/g, "").replace(/，/g, ",").toLowerCase();
+const squashWeapon = (s: string) => squash(s).replace(/[·・•]/g, "");
 
 /** A trait line as the game prints it, from the stat's own template. */
 function line(stat: StatDef, lang: Lang, value: number, curse: boolean): { text: string; shown: number } {
@@ -104,12 +105,12 @@ const titled = (text: string) =>
     zh_amanata.width,
   ).weaponId;
 
-/** every weapon name as the reader compares it: squashed, 繁中 written as 简中 */
-const names = GAME.weapons.flatMap((w) => LANGS.map((lang) => ({ id: w.id, name: foldOcr(squash(w.name[lang])) })));
+/** every weapon name as the reader compares it: squashed without middle dots, 繁中 written as 简中 */
+const names = GAME.weapons.flatMap((w) => LANGS.map((lang) => ({ id: w.id, name: foldOcr(squashWeapon(w.name[lang])) })));
 
 /** Another weapon this title could be: its name starts the title, or does but for one Chinese character. */
 function rival(title: string, id: string): boolean {
-  const t = foldOcr(squash(title));
+  const t = foldOcr(squashWeapon(title));
   return names.some(({ id: other, name }) => {
     if (other === id || name.length > t.length) return false;
     let off = 0;
@@ -129,7 +130,7 @@ describe("a weapon name with one character read wrong", () => {
   // riven's own Latin name)
   const chinese = GAME.weapons.flatMap((w) =>
     (["zh", "cn", "tc"] as const).flatMap((lang) => {
-      const name = squash(w.name[lang]);
+      const name = squashWeapon(w.name[lang]);
       return name.length >= 2 && [...name].every((c) => HAN.test(c)) ? [{ id: w.id, name }] : [];
     }),
   );

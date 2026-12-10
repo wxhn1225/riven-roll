@@ -47,7 +47,7 @@ describe("繁中 written as 简中", () => {
     const seen = new Map<string, string>();
     for (const w of GAME.weapons)
       for (const l of LANGS) {
-        const key = foldOcr(squash(w.name[l]));
+        const key = foldOcr(squash(w.name[l]).replace(/[·・•]/g, ""));
         expect(seen.get(key) ?? w.id, w.name[l]).toBe(w.id);
         seen.set(key, w.id);
       }

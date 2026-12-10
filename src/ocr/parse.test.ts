@@ -158,6 +158,13 @@ describe("parseScreen on 国服 screenshots", () => {
     expect(title("鹅Acrg-")).toBeNull();
   });
 
+  it("finds a weapon whose name has a middle dot whether OCR keeps, spaces, or drops it", () => {
+    const kripath = "/Lotus/Weapons/Ostron/Melee/ModularMeleeInfested/Tips/InfestedTipOne";
+    for (const text of ["瘟疫·克里帕丝 Acricron", "瘟疫 克里帕丝 Acricron", "瘟疫克里帕丝Acricron"]) expect(title(text), text).toBe(kripath);
+    const kuvaHek = "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Hek/KuvaHekWeapon";
+    for (const text of ["赤毒·海克 Satiata", "赤毒 海克 Satiata", "赤毒海克Satiata"]) expect(title(text), text).toBe(kuvaHek);
+  });
+
   it("finds a weapon read one character off before a 国服 riven name", () => {
     expect(title("天雍刀 重伤 剑风·异变")).toBe("/Lotus/Weapons/Tenno/Melee/Polearms/Naginata/ShrineMaidenNaginataWeapon");
     expect(title("天雍刀 重伤·异变")).toBe("/Lotus/Weapons/Tenno/Melee/Polearms/Naginata/ShrineMaidenNaginataWeapon");
