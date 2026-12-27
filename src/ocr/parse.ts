@@ -7,6 +7,7 @@ export interface OcrItem {
   text: string;
   box: { x: number; y: number; w: number; h: number };
   conf: number;
+  leadingCycleIcon?: true;
 }
 
 export interface ParsedTrait {
@@ -137,6 +138,10 @@ function readTrait(item: OcrItem): { trait: ParsedTrait; langs: Lang[] | null; s
   const whole = m ? matchStat(before + rest) : null;
   const stat = whole && whole.name.length > (after?.name.length ?? 0) ? whole : (after ?? whole);
   if (!stat) return null;
+  if (!m) {
+    const title = squashWeapon(text);
+    if (weaponNames.some((w) => title.startsWith(w.name) && w.name.includes(stat.name))) return null;
+  }
   const def = statDefByTag.get(stat.tag);
   if (!def) return null;
   let shown: number | null = null;
@@ -290,6 +295,24 @@ function detectLang(items: OcrItem[], titles: string[], lines: (Lang[] | null)[]
   return /[a-z]/i.test(all) ? "en" : null;
 }
 
+function readTitle(boxes: OcrItem[], xMid: number, lineH: number) {
+  const rows: OcrItem[][] = [];
+  for (const item of boxes.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x)) {
+    const row = rows.at(-1);
+    if (row && item.box.y < cy(row[0])) row.push(item);
+    else rows.push([item]);
+  }
+  while (rows.length > 1 && rows[0].length === 1) {
+    const first = rows[0][0];
+    const offCenter = Math.abs(cx(first) - xMid) > first.box.w / 2 + lineH;
+    if (!offCenter && !/^\s*\d/.test(first.text)) break;
+    rows.shift();
+  }
+  const top = rows[0]?.[0].box.y;
+  const text = rows.flatMap((row) => row.sort((a, b) => a.box.x - b.box.x).map((item) => item.text.trim())).join("");
+  return { text, top };
+}
+
 // ---------- main ----------
 
 export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
@@ -312,6 +335,7 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
   const lockedTags: string[] = [];
   const cards: ParsedCard[] = [];
   const titles: string[] = [];
+  const titleBoxes = new Set<OcrItem>();
   for (const col of columns) {
     const xMid = col.reduce((a, t) => a + cx(t.item), 0) / col.length;
     if (xMid < width * 0.15) {
@@ -327,9 +351,11 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
     const lineH = Math.min(...col.map((t) => t.item.box.h)) || 20;
     const inColumn = (i: OcrItem) => cx(i) > left && cx(i) < right;
 
-    const titleItems = items.filter((i) => inColumn(i) && i.box.y < top && i.box.y > top - lineH * 3.5 && !parseTrait(i)).sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
-    const title = titleItems.map((i) => i.text.trim()).join("");
-    titles.push(title);
+    const titleItems = items.filter((i) => inColumn(i) && i.box.y < top && cy(i) > top - lineH * 3.5 && !parseTrait(i));
+    // A wrapped suffix can itself be a weapon name (雷霆).
+    for (const item of titleItems) titleBoxes.add(item);
+    const { text: title, top: titleTop } = readTitle(titleItems, xMid, lineH);
+    if (!/^[·・•]/.test(title)) titles.push(title);
 
     let mr: number | null = null;
     let cycles: number | null = null;
@@ -340,7 +366,7 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
       const tail = items
         .filter((i) => i !== mrItem && Math.abs(cy(i) - cy(mrItem)) < lineH && i.box.x > mrItem.box.x && i.box.x < right + width * 0.02 && /\d/.test(i.text))
         .sort((a, b) => a.box.x - b.box.x)[0];
-      if (tail) cycles = toInt(tail.text.replace(/^0+(?=\d)/, ""));
+      if (tail) cycles = toInt(tail.leadingCycleIcon ? tail.text.slice(1) : tail.text);
       // 简中 and 国服 cards say 段位, a 繁中 card 精通段位
       if (/精通段位/.test(mrItem.text)) marks.push(["tc"]);
     }
@@ -350,7 +376,7 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
     const pos = counted.filter((t) => !t.curse).length;
     const neg = counted.filter((t) => t.curse).length;
     const layout = (pos === 2 || pos === 3) && (neg === 0 || neg === 1) && counted.length === traits.length ? ({ pos, neg } as Layout) : null;
-    const boxTop = titleItems.length ? titleItems[0].box.y : top;
+    const boxTop = titleTop ?? top;
     const boxBottom = mrItem ? mrItem.box.y + mrItem.box.h : bottom;
     cards.push({ x: xMid, box: { x: left, y: boxTop, w: right - left, h: boxBottom - boxTop }, title, traits, mr, cycles, layout });
   }
@@ -369,6 +395,7 @@ export function parseScreen(items: OcrItem[], width: number): ParsedScreen {
       if (key === "name") marks.push(hit.langs);
     };
     for (const i of items) {
+      if (titleBoxes.has(i)) continue;
       const t = form(i.text);
       const hit = weaponNames.find((w) => w[key] === t);
       if (hit) {

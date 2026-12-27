@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { parseScreen } from "./parse";
 
 type FileKey = "wasm" | "detection" | "recognition" | "dictionary";
 declare const __READER_PARTS__: Record<FileKey, [string, number][]>;
@@ -75,6 +76,7 @@ const signalOf = (init: unknown) => (init as RequestInit | undefined)?.signal as
 type WorkerScope = { onmessage: (event: { data: unknown }) => Promise<void> | void; postMessage: ReturnType<typeof vi.fn> };
 let scope: WorkerScope;
 let reader: typeof import("./ocr.worker");
+const readPixels = vi.fn();
 
 beforeEach(async () => {
   vi.resetModules();
@@ -96,7 +98,7 @@ beforeEach(async () => {
     "OffscreenCanvas",
     class {
       getContext() {
-        return { drawImage: () => {} };
+        return { drawImage: () => {}, getImageData: readPixels };
       }
     },
   );
@@ -469,6 +471,35 @@ it("retries failed model initialization and closes decoded bitmaps on failure an
   expect(mocks.destroy).toHaveBeenCalledTimes(1);
   expect(mocks.close).toHaveBeenCalledTimes(2);
   expect(mocks.recognize).toHaveBeenCalledWith(expect.anything(), { flatten: true, noCache: true });
+});
+
+it.each([
+  ["51", [16, 9], 1],
+  ["5408", [16, 9, 9, 9], 408],
+  ["59", [16, 9, 9], 59],
+  ["51", [9, 9], 51],
+  ["59", [16, 19], 59],
+] as const)("reads the cycle count %s with glyph widths %j as %i", async (text, widths, expected) => {
+  const width = 80;
+  const height = 20;
+  const data = new Uint8ClampedArray(width * height * 4);
+  let left = 2;
+  for (const w of widths) {
+    for (let y = 2; y < 18; y++) {
+      for (let x = 0; x < w; x++) {
+        if (w === 16 && x >= 3 && x < 13 && y >= 5 && y < 15) continue;
+        data[(y * width + left + x) * 4 + 2] = 220;
+      }
+    }
+    left += w + (w === 16 ? 6 : 2);
+  }
+  readPixels.mockReturnValue({ width, height, data });
+  const line = (text: string, x: number, y: number, w: number) => ({ text, confidence: 1, box: { x, y, width: w, height } });
+  mocks.recognize.mockResolvedValue({ results: [line("+110%弹药最大值", 60, 40, 280), line("段位8", 60, 80, 80), line(text, 260, 80, width)] });
+  await scope.onmessage({ data: { id: 1, image: new ArrayBuffer(1) } });
+  const message = scope.postMessage.mock.lastCall?.[0];
+  expect(message).toMatchObject({ id: 1, ok: true });
+  expect(parseScreen(message.items, 400).cards[0].cycles).toBe(expected);
 });
 
 it("serializes overlapping screenshots instead of concurrently running the shared session", async () => {

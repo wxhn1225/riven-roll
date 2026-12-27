@@ -3,6 +3,7 @@
 // "onnxruntime-web" is aliased to its WASM-only build in vite.config.ts, shared with ppu-paddle-ocr
 import * as ort from "onnxruntime-web";
 import { PaddleOcrService } from "ppu-paddle-ocr/web";
+import { hasExtraDigit } from "./cycleIcon";
 import type { OcrItem } from "./parse";
 
 type FileKey = "wasm" | "detection" | "recognition" | "dictionary";
@@ -260,9 +261,11 @@ async function recognizeRequest({ id, image }: OcrRequest) {
     const bitmap = await createImageBitmap(new Blob([image]));
     const { width, height } = bitmap;
     let canvas: OffscreenCanvas;
+    let context: OffscreenCanvasRenderingContext2D;
     try {
       canvas = new OffscreenCanvas(width, height);
-      (canvas.getContext("2d") as OffscreenCanvasRenderingContext2D).drawImage(bitmap, 0, 0);
+      context = canvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
+      context.drawImage(bitmap, 0, 0);
     } finally {
       bitmap.close();
     }
@@ -281,6 +284,16 @@ async function recognizeRequest({ id, image }: OcrRequest) {
       box: { x: i.box.x, y: i.box.y, w: i.box.width, h: i.box.height },
       conf: i.confidence,
     }));
+    for (const item of items) {
+      const { x, y, w, h } = item.box;
+      if (!/^5\d+$/.test(item.text) || h < 12 || w < h * 1.3) continue;
+      if (!items.some((i) => /段位|MR/i.test(i.text) && i.box.x < x && Math.abs(i.box.y - y) < h)) continue;
+      try {
+        if (hasExtraDigit(context.getImageData(x, y, w, h), item.text.length)) item.leadingCycleIcon = true;
+      } catch {
+        // Keep the text when pixel access is unavailable.
+      }
+    }
     const msg: OcrResponse = { id, ok: true, width, height, items, ms: performance.now() - t0 };
     self.postMessage(msg);
   } catch (err) {

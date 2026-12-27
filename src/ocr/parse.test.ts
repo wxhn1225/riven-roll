@@ -121,6 +121,59 @@ describe("parseScreen on 国服 screenshots", () => {
     expect(s.cards[1].traits.map(brief)).toEqual(["+ProjectileSpeed:94.8", "+FreezeDamage:109.7", "+ElectricityDamage:92", "-CritChance:-129.3"]);
   });
 
+  it("keeps the weapon in the compatibility panel when a card wraps before 雷霆", () => {
+    const lines: Record<string, string> = { "葬铭寒潮-飞驰·雷": "葬铭寒潮-飞驰·", 霆: "雷霆" };
+    const items = v3_105.items.map((i) => ({ ...i, text: lines[i.text] ?? i.text }));
+    expect(parseScreen(items, v3_105.width).weaponId).toBe(EPITAPH_PRIME);
+  });
+
+  it.each([
+    [["惩戒者储备-熔岩", "雷霆"], "Mausolon"],
+    [["惩戒者 储备-熔岩", "·雷霆"], "Mausolon"],
+    [["雷霆", "储备-熔岩·雷霆"], "Fulmin"],
+    [["雷霆", "Prime Acricron"], "Fulmin Prime"],
+    [["圣装", "雷霆", "储备-熔岩·雷霆"], "Fulmin Prime"],
+    [["18-", "惩戒者", "储备-熔岩·雷霆"], "Mausolon"],
+    [["Skana Acri-", "bo"], "Skana"],
+  ] as const)("reads the whole weapon title %j as %s", (lines, name) => {
+    const items = [...lines, "+110%弹药最大值", "+120%电击伤害", "+125%火焰伤害", "+80%武器后坐力"].map((text, i) => ({
+      text,
+      box: { x: 60, y: i * 32, w: 290, h: 26 },
+      conf: 1,
+    }));
+    const weapon = GAME.weapons.find((w) => w.name.en === name);
+    for (const order of [items, [...items].reverse()]) {
+      const screen = parseScreen(order, 417);
+      expect(screen.weaponId).toBe(weapon?.id);
+      expect(screen.cards[0].title).toBe(lines.join("").replace(/^18-/, ""));
+    }
+  });
+
+  it("does not take a cropped suffix for the weapon", () => {
+    expect(title("·雷霆")).toBeNull();
+  });
+
+  it.each(["Cyngas", "Higasa", "Dual Heat Swords", "Heat Dagger", "Heat Sword"])("keeps %s in the title instead of adding a trait", (name) => {
+    const screen = titledScreen(`${name} Acri-cron`);
+    expect(screen.weaponId).toBe(GAME.weapons.find((w) => w.name.en === name)?.id);
+    expect(screen.cards[0].traits).toHaveLength(4);
+  });
+
+  it("ignores a stray symbol above the weapon but keeps parts on the same line", () => {
+    const items = [
+      { text: "V", box: { x: 300, y: 0, w: 20, h: 24 }, conf: 1 },
+      { text: "惩戒者", box: { x: 80, y: 30, w: 80, h: 24 }, conf: 1 },
+      { text: "储备-熔岩·", box: { x: 165, y: 29, w: 155, h: 24 }, conf: 1 },
+      { text: "雷霆", box: { x: 160, y: 60, w: 80, h: 24 }, conf: 1 },
+      { text: "+110%弹药最大值", box: { x: 60, y: 90, w: 280, h: 26 }, conf: 1 },
+    ];
+    for (const order of [items, [...items].reverse()]) {
+      const screen = parseScreen(order, 400);
+      expect(screen.cards[0].title).toBe("惩戒者储备-熔岩·雷霆");
+      expect(screen.weaponId).toBe(GAME.weapons.find((w) => w.name.en === "Mausolon")?.id);
+    }
+  });
+
   it("finds the multishot card on another comparison frame", () => {
     const c = parseScreen(v1_345.items, v1_345.width).cards[0];
     expect(c.traits.map(brief)).toEqual(["+FireIterations:144.5", "+CritDamage:99.4", "+ProjectileSpeed:108.6", "-CritChance:-144.3"]);
