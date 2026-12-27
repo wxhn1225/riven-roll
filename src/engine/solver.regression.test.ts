@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { defaultTarget, toEngineTarget } from "../state";
+import { defaultTarget, type GroupDraft, toEngineTarget } from "../state";
 import { GAME } from "./data";
 import { LAYOUTS, W_MAX } from "./formula";
 import { type Pool, poolFor } from "./pool";
-import { type Card, cycleCostTotal, Solver, type Target } from "./solver";
+import { type Card, cycleCostTotal, improves, type Objective, Solver, type Target } from "./solver";
 
 const pool: Pool = { cls: "Rifle", pos: ["a", "b", "c", "d"], neg: ["a", "b", "c", "d"], keptPos: [], keptNeg: [], spliced: [], splices: [] };
 const card: Card = {
@@ -34,6 +34,99 @@ function geometricKuva(p: number, done = 0, locked = false) {
   }
   return (expected + (survival * 3500) / p) * (locked ? 2 : 1);
 }
+
+describe("small improvements", () => {
+  function forWeapon(name: string, objective: Objective, groups: GroupDraft[], allowedNeg?: string[]) {
+    const weapon = GAME.weapons.find((w) => w.name.en === name);
+    if (!weapon) throw new Error(`missing ${name}`);
+    const p = poolFor(weapon);
+    const wanted = toEngineTarget({ ...defaultTarget(), sets: [groups], allowedNeg: allowedNeg ?? p.neg }, weapon.cls);
+    if (!wanted) throw new Error("missing target");
+    return new Solver(p, wanted, objective);
+  }
+
+  it("distinguishes lower costs from ties and unreachable cards", () => {
+    expect(improves(100, 100 + 1e-10)).toBe(true);
+    expect(improves(1e10 - 1, 1e10)).toBe(true);
+    expect(improves(0.3, 0.1 + 0.2)).toBe(false);
+    expect(improves(0, 0)).toBe(false);
+    expect(improves(1, Infinity)).toBe(true);
+    expect(improves(Infinity, Infinity)).toBe(false);
+    expect(improves(Infinity, 1)).toBe(false);
+  });
+
+  it("counts a better lock even when it saves only a fraction of one cycle", () => {
+    const solver = forWeapon(
+      "Nagantaka Prime",
+      "cycles",
+      [
+        { tags: ["WeaponAmmoEfficiency"], tier: "max" },
+        { tags: ["WeaponFreezeDamageMod", "WeaponStatusDamage"], tier: "hi" },
+      ],
+      ["WeaponProjectileSpeedMod", "WeaponZoomFovMod"],
+    );
+    const current: Card = {
+      layout: { pos: 3, neg: 1 },
+      pos: ["WeaponProjectileSpeedMod", "WeaponToxinDamageMod", "WeaponReloadSpeedMod"].map((tag) => ({ tag, w: 0.9 })),
+      neg: { tag: "WeaponCritChanceMod", w: 0.9 },
+      spliced: null,
+    };
+    const start = solver.solve(current);
+    const fresh = solver.stateOf({
+      ...current,
+      pos: [current.pos[0], { tag: "WeaponCritDamageMod", w: 1 }, { tag: "WeaponFireRateMod", w: 1 }],
+    });
+    expect(improves(solver.value[fresh.id], solver.value[start.id])).toBe(true);
+    const best = solver.routes(current).find((r) => r.optimal);
+    if (!best) throw new Error("missing route");
+    expect(best.expected).toBeCloseTo(solver.value[start.id], 8);
+    expect(best.stepChance).toBeCloseTo(0.78651684, 7);
+    expect(best.stepCycles).toBeCloseTo(1.27143, 4);
+  });
+
+  it.each(["cycles", "kuva"] as const)("recommends the cheaper lock before the higher roll in %s", (objective) => {
+    const solver = forWeapon("Tekko Prime", objective, [
+      { tags: ["WeaponMeleeFactionDamageGrineer"], tier: "max" },
+      { tags: ["WeaponCritChanceMod"], tier: "max" },
+      { tags: ["WeaponMeleeComboBonusOnHitMod"], tier: "hi" },
+    ]);
+    const current: Card = {
+      layout: { pos: 3, neg: 1 },
+      pos: [
+        { tag: "WeaponFireRateMod", w: 1.05 },
+        { tag: "WeaponToxinDamageMod", w: 0.94 },
+        { tag: "WeaponMeleeFactionDamageCorpus", w: 1.09 },
+      ],
+      neg: { tag: "WeaponCritChanceMod", w: 0.92 },
+      spliced: null,
+    };
+    const start = solver.solve(current);
+    const [best, second] = solver.routes(current);
+    expect(best).toMatchObject({ optimal: true, action: { lock: { tag: "WeaponToxinDamageMod" } } });
+    expect(best.expected).toBeLessThan(second.expected);
+    expect(best.expected / solver.value[start.id]).toBeCloseTo(1, 12);
+  });
+
+  it.each(["cycles", "kuva"] as const)("keeps useful intermediate cards for rare targets in %s", (objective) => {
+    const solver = forWeapon("Kuva Brakk", objective, [
+      { tags: ["WeaponArmorPiercingDamageMod"], tier: "max" },
+      { tags: ["WeaponFireRateMod"], tier: "max" },
+      { tags: ["WeaponFactionDamageInfested"], tier: "hi" },
+    ]);
+    const current: Card = {
+      layout: { pos: 2, neg: 1 },
+      pos: ["WeaponCritDamageMod", "WeaponFactionDamageCorpus"].map((tag) => ({ tag, w: 1 })),
+      neg: { tag: "WeaponFactionDamageInfested", w: 1 },
+      spliced: null,
+    };
+    const start = solver.solve(current);
+    const best = solver.routes(current).find((r) => r.optimal);
+    if (!best) throw new Error("missing route");
+    expect(best.expected / solver.value[start.id]).toBeCloseTo(1, 10);
+    expect(best.stepChance).toBeCloseTo(0.25, 9);
+    expect(best.stepCycles).toBeCloseTo(4, 9);
+  });
+});
 
 describe("probability support and state identities", () => {
   it.each([110, 130])("an impossible Braton layout cannot change the cost of multishot >= %s", (shown) => {

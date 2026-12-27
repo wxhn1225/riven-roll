@@ -1,6 +1,6 @@
 import { type Lang, type RivenClass, statOf } from "../engine/data";
 import { formatDisplay } from "../engine/formula";
-import type { Objective } from "../engine/solver";
+import { improves, type Objective } from "../engine/solver";
 import type { Strings } from "../i18n";
 import type { ParsedCard } from "../ocr/parse";
 import { remapTag, statName } from "../state";
@@ -20,14 +20,14 @@ export function Compare(props: {
 }) {
   const { s, lang, cls, cards, values, negs, objective, fmt, onKeep } = props;
   const cycles = objective === "cycles";
-  const better = !values ? null : values[1] < values[0] - 1e-9 ? 1 : values[0] < values[1] - 1e-9 ? 0 : null;
+  const better = !values ? null : improves(values[1], values[0]) ? 1 : improves(values[0], values[1]) ? 0 : null;
   const diff = values ? Math.abs(values[0] - values[1]) : 0;
   return (
     <section className="panel compare" aria-label={s.compare.title}>
       <header className="panel-h">
         <h2>{s.compare.title}</h2>
         {values && better == null && <span className="muted">{s.compare.even}</span>}
-        {values && diff > 1 && (
+        {better != null && Number.isFinite(diff) && diff > 1 && (
           <span className="muted with-ico">
             {!cycles && <KuvaIcon label={s.kuva} />}
             {cycles ? s.compare.savesCycles(fmt(diff)) : s.compare.saves(fmt(diff))}

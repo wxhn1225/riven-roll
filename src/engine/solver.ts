@@ -56,6 +56,12 @@ export interface Card {
 }
 
 export type Objective = "kuva" | "cycles";
+
+/** Lower remaining cost wins. Allow only rounding noise from summing probabilities in different orders. */
+export function improves(next: number, current: number): boolean {
+  return next < current && (current === Number.POSITIVE_INFINITY || current - next > 64 * Number.EPSILON * current);
+}
+
 export const KUVA_UNLOCKED = 3500;
 const KUVA_STEPS = [900, 1000, 1200, 1400, 1700, 2000, 2350, 2750, 3150];
 /** From this many cycles on every cycle costs the same, so plans for 9 and for 160 done cycles are the same plan. */
@@ -168,7 +174,7 @@ interface Action {
 interface KeepResult {
   q: number;
   expected: number;
-  keep: { to: number; p: number; v: number }[];
+  keep: { to: number; p: number }[];
   cumulative: Float64Array;
 }
 
@@ -954,8 +960,8 @@ export class Solver {
     }
 
     const accs = accDist.length;
-    const num = new Float64Array(accs);
-    const den = new Float64Array(accs);
+    const num = accDist.map(() => new CompensatedSum());
+    const den = accDist.map(() => new CompensatedSum());
     // users not settled yet
     const left = Int32Array.from(users);
     // each distribution's users [state, action index], in the order they were met
@@ -989,13 +995,15 @@ export class Solver {
         }
     });
 
-    const candidate = (k: number) => (den[k] > 0 ? (accCost[k] + num[k]) / den[k] : Number.POSITIVE_INFINITY);
+    const candidate = new Float64Array(accs).fill(Number.POSITIVE_INFINITY);
     const reach = (id: number, v: number) => {
       for (let j = revStart[id]; j < revStart[id + 1]; j++) {
         const k = revAcc[j];
-        num[k] += revP[j] * v;
-        den[k] += revP[j];
-        if (left[k] > 0) heap.push(-1 - k, candidate(k));
+        if (!left[k] || !improves(v, candidate[k]) || revP[j] <= 0) continue;
+        num[k].add(revP[j] * v);
+        den[k].add(revP[j]);
+        candidate[k] = (accCost[k] + num[k].value) / den[k].value;
+        heap.push(-1 - k, candidate[k]);
       }
     };
     const settle = (id: number, v: number) => {
@@ -1015,7 +1023,7 @@ export class Solver {
         continue;
       }
       const k = -1 - code;
-      if (left[k] === 0 || v !== candidate(k)) continue; // stale
+      if (left[k] === 0 || v !== candidate[k]) continue; // stale
       for (let u = userStart[k]; u < userStart[k + 1]; u++) {
         const id = userId[u];
         if (settled[id]) continue;
@@ -1068,7 +1076,7 @@ export class Solver {
         expected,
         outcomes: this.describe(keep, a, typeof lockInfo === "object" ? lockInfo.tag : null),
         worse: this.describe(
-          [...a.dist.to].filter(([to, p]) => p > 0 && this.value[to] > v0 + 1e-7 * Math.max(1, Math.abs(v0))).map(([to, p]) => ({ to, p })),
+          [...a.dist.to].filter(([to, p]) => p > 0 && improves(v0, this.value[to])).map(([to, p]) => ({ to, p })),
           a,
           typeof lockInfo === "object" ? lockInfo.tag : null,
         ),
@@ -1080,7 +1088,7 @@ export class Solver {
     const lockW = (r: Route) => (r.action.kind === "cycle" && typeof r.action.lock === "object" ? r.action.lock.w : null);
     for (let i = 0; i < out.length; ) {
       let j = i + 1;
-      while (j < out.length && out[j].expected - out[i].expected <= 1e-9 * Math.max(1, Math.abs(out[i].expected))) j++;
+      while (j < out.length && !improves(out[i].expected, out[j].expected)) j++;
       const locks = out.slice(i, j).filter((r) => lockW(r) != null);
       const recommended = locks.find((r) => r.optimal);
       locks.sort((a, b) => (lockW(b) as number) - (lockW(a) as number));
@@ -1107,30 +1115,25 @@ export class Solver {
     const cacheKey = `${a.dist.id}|${a.cost}|${v0}`;
     const cached = this.keepCache.get(cacheKey);
     if (cached) return cached;
-    // strictly better, with room for rounding: equally good results (another state with the same value) are
-    // not progress, and summation order must not decide whether they count
-    const bar = v0 - 1e-7 * Math.max(1, Math.abs(v0));
-    const keep: { to: number; p: number; v: number }[] = [];
+    const keep: KeepResult["keep"] = [];
+    const num = new CompensatedSum();
+    const den = new CompensatedSum();
     for (const [to, p] of a.dist.to) {
       const v = this.value[to];
-      if (!(p > 0 && v < bar)) continue;
+      if (!(p > 0 && improves(v, v0))) continue;
       this.charge(1);
-      keep.push({ to, p, v });
-    }
-    let num = a.cost;
-    let den = 0;
-    for (const x of keep) {
-      num += x.p * x.v;
-      den += x.p;
+      keep.push({ to, p });
+      num.add(p * v);
+      den.add(p);
     }
     const cumulative = new Float64Array(keep.length);
     let p = 0;
     keep.forEach((x, i) => {
-      p += x.p / den;
+      p += x.p / den.value;
       cumulative[i] = p;
     });
     if (cumulative.length) cumulative[cumulative.length - 1] = 1;
-    const result = { q: Math.min(1, den), expected: den > 0 ? num / den : Number.POSITIVE_INFINITY, keep, cumulative };
+    const result = { q: Math.min(1, den.value), expected: den.value > 0 ? (a.cost + num.value) / den.value : Number.POSITIVE_INFINITY, keep, cumulative };
     this.keepCache.set(cacheKey, result);
     return result;
   }
@@ -1211,12 +1214,14 @@ export class Solver {
       sums: new Float64Array(n + 1),
       filled: 0,
     };
+    const chance = new CompensatedSum();
     for (let i = 0; i < n; i++) {
       const j = order[i] % RANK_SPAN;
       s.ids[i] = ids[j];
       s.ps[i] = ps[j];
       s.values[i] = this.value[ids[j]];
-      s.chance[i + 1] = s.chance[i] + ps[j];
+      chance.add(ps[j]);
+      s.chance[i + 1] = chance.value;
     }
     sorted.set(dist, s);
     return s;
@@ -1225,12 +1230,11 @@ export class Solver {
   /** A cycle from a state worth v0 keeps the results strictly below it (as keepSet): how many, and their chance. */
   private keptPrefix(a: Action, v0: number, sorted: Map<Dist, SortedDist>) {
     const s = this.sortedOf(a.dist, sorted);
-    const bar = v0 - 1e-7 * Math.max(1, Math.abs(v0));
     let lo = 0;
     let hi = s.values.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (s.values[mid] < bar) lo = mid + 1;
+      if (improves(s.values[mid], v0)) lo = mid + 1;
       else hi = mid;
     }
     s.need = Math.max(s.need, lo);
@@ -1436,6 +1440,18 @@ export class Solver {
 }
 
 // ---------- helpers ----------
+
+class CompensatedSum {
+  value = 0;
+  private error = 0;
+
+  add(amount: number) {
+    const adjusted = amount - this.error;
+    const total = this.value + adjusted;
+    this.error = total - this.value - adjusted;
+    this.value = total;
+  }
+}
 
 /** More than any distribution's number of results: a sort key is a result's rank times this, plus its place. */
 const RANK_SPAN = 2 ** 24;

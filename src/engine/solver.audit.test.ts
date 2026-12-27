@@ -4,7 +4,7 @@ import { displayBar, type KeepPart, keepWhen } from "../ui/routeText";
 import { GAME, statOf } from "./data";
 import { displayNumber, qualityFromDisplay, rawValue } from "./formula";
 import { poolFor } from "./pool";
-import { type Card, type CardTrait, Solver, type Target } from "./solver";
+import { type Card, type CardTrait, improves, Solver, type Target } from "./solver";
 
 const braton = GAME.weapons.find((w) => w.name.en === "Braton");
 if (!braton) throw new Error("missing Braton");
@@ -430,7 +430,7 @@ describe("keep hints match exactly the better cards (2026-10-25 r3)", () => {
             const next: Card = { layout: L30, pos: [{ tag: lock, w: 1 }, ...traits], neg: null, spliced: null };
             const value = s.value[inner.stateOf(next).id];
             expect(value).toBeDefined();
-            const better = value < v - 1e-7 * Math.max(1, v);
+            const better = improves(value, v);
             const hinted = k.chips.some((c) => satisfies(c.parts, traits));
             if (hinted !== better) throw new Error(`${lock} + ${a}@${wa} + ${b}@${wb}: hinted ${hinted}, better ${better} (${value} vs ${v})`);
             checked++;
@@ -447,7 +447,7 @@ describe("keep hints match exactly the better cards (2026-10-25 r3)", () => {
             const traits = [a, b, c].map((tag) => ({ tag, w }));
             const value = s.value[inner.stateOf({ layout: L30, pos: traits, neg: null, spliced: null }).id];
             expect(value).toBeDefined();
-            const better = value < v - 1e-7 * Math.max(1, v);
+            const better = improves(value, v);
             const hinted = fits(k.layout) && k.chips.some((ch) => fits(ch.layout) && satisfies(ch.parts, traits));
             if (hinted !== better) throw new Error(`unlocked ${a} + ${b} + ${c} @${w}: hinted ${hinted}, better ${better}`);
             checked++;
@@ -501,7 +501,6 @@ describe("keep hints never take a worse card (2026-10-25 global review)", () => 
     const k = keepWhen(lockNeg, "Rifle", true);
     if (!k) return;
     const inner = s as unknown as { stateOf(c: Card): { id: number } };
-    const tol = 1e-7 * Math.max(1, v);
     const others = pool.pos.filter((t) => t !== "WeaponDamageAmountMod");
     let hintedCount = 0;
     for (let a = 0; a < others.length; a++)
@@ -512,8 +511,8 @@ describe("keep hints never take a worse card (2026-10-25 global review)", () => 
           if (value === undefined) continue;
           const hinted = k.chips.some((ch) => satisfies(ch.parts, traits));
           if (hinted) hintedCount++;
-          if (hinted && value > v + tol) throw new Error(`hint keeps a worse card: ${traits.map((t) => t.tag).join(" ")} (${value} > ${v})`);
-          if (!k.partial && value < v - tol && !hinted) throw new Error(`a better card is not in the hint: ${traits.map((t) => t.tag).join(" ")}`);
+          if (hinted && improves(v, value)) throw new Error(`hint keeps a worse card: ${traits.map((t) => t.tag).join(" ")} (${value} > ${v})`);
+          if (!k.partial && improves(value, v) && !hinted) throw new Error(`a better card is not in the hint: ${traits.map((t) => t.tag).join(" ")}`);
         }
     // the hint still says something useful, or hands the rest to the comparison
     expect(hintedCount > 0 || k.partial).toBe(true);
